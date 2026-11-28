@@ -14,12 +14,15 @@ typedef enum {
 
 /* Startup-only initialization. Optional hardware failure never blocks monitoring.
  * Other calls borrow no pointers and may run concurrently in task context.
- * Producers only update internal atomic mailboxes; they never wait for RMT.
- * Probe events within one 40 ms display interval coalesce into one pulse. */
+ * Producers update internal atomic mailboxes and signal the LED task without
+ * waiting for RMT. Probe flashes use a 40 ms pulse and a 40 ms minimum gap. */
 #ifdef ESP_PLATFORM
 void nm_status_led_start(void);
+void nm_status_led_dim(bool enabled);
 void nm_status_led_stage(nm_led_stage stage);
 void nm_status_led_wifi(bool connected);
+/* True only while the hourly policy is deliberately keeping Wi-Fi off. */
+void nm_status_led_hourly_wait(bool waiting);
 void nm_status_led_mqtt(bool connected);
 void nm_status_led_clock(bool synced);
 void nm_status_led_correcting(bool paused);
@@ -30,6 +33,10 @@ void nm_status_led_sent(void);
 static inline void nm_status_led_start(void)
 {
 }
+static inline void nm_status_led_dim(bool enabled)
+{
+    (void)enabled;
+}
 static inline void nm_status_led_stage(nm_led_stage stage)
 {
     (void)stage;
@@ -37,6 +44,10 @@ static inline void nm_status_led_stage(nm_led_stage stage)
 static inline void nm_status_led_wifi(bool connected)
 {
     (void)connected;
+}
+static inline void nm_status_led_hourly_wait(bool waiting)
+{
+    (void)waiting;
 }
 static inline void nm_status_led_mqtt(bool connected)
 {

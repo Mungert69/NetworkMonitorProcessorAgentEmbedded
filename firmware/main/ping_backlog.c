@@ -69,13 +69,21 @@ static bool contains(const nm_records *records, uint64_t id)
             return true;
     return false;
 }
+static bool window_id_after(const nm_ping_backlog *q, uint64_t id, uint64_t first_page)
+{
+    for (size_t w = 0; w < q->windows; ++w) {
+        const ping_window *window = &q->window[w];
+        if (window->page < first_page)
+            continue;
+        for (size_t i = 0; i < window->count; ++i)
+            if ((window->mask & (UINT64_C(1) << i)) && window->ids[i] == id)
+                return true;
+    }
+    return false;
+}
 static bool window_id(const nm_ping_backlog *q, uint64_t id)
 {
-    for (size_t w = 0; w < q->windows; ++w)
-        for (size_t i = 0; i < q->window[w].count; ++i)
-            if ((q->window[w].mask & (UINT64_C(1) << i)) && q->window[w].ids[i] == id)
-                return true;
-    return false;
+    return window_id_after(q, id, 0);
 }
 static uint64_t remaining_mask(const ping_window *window, const nm_model *model)
 {
@@ -85,10 +93,15 @@ static uint64_t remaining_mask(const ping_window *window, const nm_model *model)
             mask &= ~(UINT64_C(1) << i);
     return mask;
 }
-void nm_ping_backlog_delivery_view(const nm_ping_backlog *q, nm_model *view)
+uint64_t nm_ping_backlog_window_end(const nm_ping_backlog *q)
+{
+    return q->head + q->windows;
+}
+
+void nm_ping_backlog_delivery_view(const nm_ping_backlog *q, nm_model *view, uint64_t first_page)
 {
     for (size_t i = view->pings.count; i > 0; --i)
-        if (!window_id(q, ((nm_ping_record *)view->pings.items[i - 1])->ID))
+        if (!window_id_after(q, ((nm_ping_record *)view->pings.items[i - 1])->ID, first_page))
             nm_records_remove(&view->pings, i - 1);
 }
 uint64_t nm_ping_backlog_pending(const nm_ping_backlog *q, const nm_model *model)
@@ -376,6 +389,36 @@ static bool write_page(nm_ping_backlog *q, yyjson_mut_doc *doc, yyjson_mut_val *
     return ok;
 }
 
+/* RAM cursor only. Pages remain readable from the previous root until save. */
+static void retire_acknowledged(nm_ping_backlog *next, const nm_model *model)
+{
+    for (size_t w = 0; w < next->windows; ++w) {
+        if (!next->window[w].count)
+            continue;
+        uint64_t mask = remaining_mask(&next->window[w], model);
+        next->count -= bits(next->window[w].mask) - bits(mask);
+        next->window[w].mask = mask;
+    }
+    size_t retired = 0;
+    while (retired < next->windows && !next->window[retired].mask)
+        ++retired;
+    next->head += retired;
+    next->windows -= retired;
+    memmove(next->window, next->window + retired, next->windows * sizeof(*next->window));
+    prune_discards(next);
+}
+
+bool nm_ping_backlog_refill(nm_ping_backlog *q, nm_model *model)
+{
+    if (nm_ping_backlog_window_end(q) == q->tail)
+        return true;
+    if (q->windows == q->window_limit &&
+        (!q->window[0].count || remaining_mask(&q->window[0], model)))
+        return true;
+    retire_acknowledged(q, model);
+    return nm_ping_backlog_load(q, model);
+}
+
 bool nm_ping_backlog_save(nm_ping_backlog *q, nm_model *model)
 {
     nm_ping_backlog *next = nm_bulk_malloc(sizeof(*next));
@@ -395,18 +438,7 @@ bool nm_ping_backlog_save(nm_ping_backlog *q, nm_model *model)
     bool ok =
         q->count <= UINT32_MAX - 1024 - new_count &&
         (q->mode != NM_PING_STORAGE_NVS || q->tail - q->durable_head + pages <= NM_PING_NVS_PAGES);
-    for (size_t w = 0; w < next->windows; ++w) {
-        uint64_t mask = remaining_mask(&next->window[w], model);
-        next->count -= bits(next->window[w].mask) - bits(mask);
-        next->window[w].mask = mask;
-    }
-    size_t retired = 0;
-    while (retired < next->windows && !next->window[retired].mask)
-        ++retired;
-    next->head += retired;
-    next->windows -= retired;
-    memmove(next->window, next->window + retired, next->windows * sizeof(*next->window));
-    prune_discards(next);
+    retire_acknowledged(next, model);
     if (next->head == next->tail && next->count != 0)
         ok = false;
     yyjson_mut_doc *page = NULL;

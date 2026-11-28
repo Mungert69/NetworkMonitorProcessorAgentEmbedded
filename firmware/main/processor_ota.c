@@ -2,6 +2,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "processor_internal.h"
+#include "network.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,6 +67,8 @@ bool nm_processor_start_update(processor *agent, yyjson_mut_val *data)
             memcpy(job->sha256, sha256, 65);
             memcpy(job->request_id, request_id, 37);
             agent->updating = true;
+            if (agent->config->parasite_wifi_max_cycles)
+                nm_network_hourly(false);
             accepted = xTaskCreate(ota_task, "nm_ota", 16384, job, 5, NULL) == pdPASS;
             if (!accepted) {
                 agent->updating = false;

@@ -45,7 +45,8 @@ static struct {
 } storage[] = {{"monitoring", NULL}, {"processor", NULL}, {"monitors", NULL}};
 static unsigned save_calls, fail_save_at, probe_count;
 extern int64_t nm_test_recording_utc;
-static bool network_ready = true, correction_pending;
+static bool network_ready = true, correction_pending, drop_during_network_probe;
+static unsigned completed_cycles;
 static int64_t correction_seconds;
 bool nm_network_correction(int64_t *offset)
 {
@@ -62,6 +63,14 @@ void nm_network_accept_correction(void)
 bool nm_network_ready(void)
 {
     return network_ready;
+}
+bool nm_network_has_ip(void)
+{
+    return network_ready;
+}
+void nm_network_cycle_complete(void)
+{
+    ++completed_cycles;
 }
 static bool cycle_active;
 static unsigned cycle_save_baseline;
@@ -152,6 +161,8 @@ nm_esp_result nm_esp_endpoint_run(const nm_monitor_record *monitor)
     yyjson_mut_doc_set_root(doc, nm_record_encode(doc, &monitor->base));
     CHECK(ROOT(doc));
     probes[probe_count++] = doc;
+    if (drop_during_network_probe && monitor->MonitorIPID == 7)
+        network_ready = false;
     return endpoint_result;
 }
 int esp_mqtt_client_publish(esp_mqtt_client_handle_t client, const char *topic, const char *data,
@@ -199,10 +210,12 @@ static void reset(void)
     nm_ble_buffer_reset();
     network_ready = true;
     correction_pending = false;
+    drop_during_network_probe = false;
     correction_seconds = 0;
     nm_test_recording_utc = 0;
     save_calls = fail_save_at = 0;
     cycle_active = false;
+    completed_cycles = 0;
     observed_executor = NULL;
     random_state = 1;
     memset(&broker, 0, sizeof(broker));
@@ -215,6 +228,7 @@ static void reset(void)
     config.source = "host-adapter";
     config.max_monitors = 50;
     config.max_pending_ping_infos = 1000;
+    config.parasite_wifi_max_cycles = 0;
 }
 static yyjson_mut_val *stored(void)
 {
@@ -901,6 +915,8 @@ static bool fake_poll(void *context, nm_probe_reply *reply, uint32_t timeout_ms)
     }
     *reply = f->lifo ? f->queue[--f->tail] : f->queue[f->head++];
     reply->result = endpoint_result;
+    if (drop_during_network_probe && reply->monitor_id == 7)
+        network_ready = false;
     if (f->local_failure)
         reply->result =
             (nm_esp_result){.disposition = NM_PROBE_LOCAL_FAILURE, .message = "injected OOM"};
@@ -1450,6 +1466,155 @@ static void test_storage_delivery_ack_window(void)
     nm_test_ping_reset();
 }
 
+static void acknowledge(nm_esp_state *s, unsigned id)
+{
+    char json[96];
+    snprintf(json, sizeof(json), "{\"RemovePingInfos\":[{\"ID\":%u}]}", id);
+    yyjson_mut_doc *ack = parse(json);
+    CHECK(nm_esp_state_ack(s, ROOT(ack)));
+    yyjson_mut_doc_free(ack);
+}
+
+static void expect_delivery(unsigned first_id, unsigned count)
+{
+    unsigned received = 0;
+    for (size_t i = 0; i < message_count; ++i) {
+        CHECK(!strcmp(messages[i].topic, "processor/out/data") && messages[i].accepted);
+        yyjson_mut_doc *wire = decode(i);
+        yyjson_mut_val *pings = GET(ROOT(wire), "PingInfos");
+        CHECK(SIZE(pings) && SIZE(GET(ROOT(wire), "MonitorPingInfos")) == 1);
+        for (size_t p = 0; p < SIZE(pings); ++p)
+            CHECK(number(AT(pings, p), "ID") == first_id + received++);
+        yyjson_mut_doc_free(wire);
+    }
+    CHECK(received == count);
+    clear_messages();
+}
+
+static void test_radio_demand(void)
+{
+    reset();
+    nm_esp_state *s = initialized("{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"example.test\","
+                                  "\"EndPointType\":\"http\",\"Enabled\":true,\"IsEnabled\":false},"
+                                  "{\"ID\":8,\"Address\":\"AA:BB:CC:DD:EE:FF\","
+                                  "\"EndPointType\":\"blebroadcastlisten\",\"Enabled\":true}]}");
+    bool ble, wifi;
+    nm_esp_state_radio_demand(s, &ble, &wifi);
+    CHECK(ble && !wifi);
+    nm_esp_state_free(s);
+}
+
+static void test_parasite_offline_probes(void)
+{
+    for (unsigned concurrent = 0; concurrent < 2; ++concurrent) {
+        reset();
+        config.parasite_wifi_max_cycles = 4;
+        nm_esp_state *s =
+            initialized("{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"example.test\","
+                        "\"EndPointType\":\"http\",\"Enabled\":true},{\"ID\":8,"
+                        "\"Address\":\"AA:BB:CC:DD:EE:FF\",\"EndPointType\":\"blebroadcast\","
+                        "\"Enabled\":true},{\"ID\":9,\"Address\":\"AA:BB:CC:DD:EE:00\","
+                        "\"EndPointType\":\"blebroadcastlisten\",\"Enabled\":true}]}");
+        if (concurrent)
+            nm_esp_state_set_probe_executor(s, fake_executor_new(2, false, false));
+        bool ble, wifi;
+        nm_esp_state_radio_demand(s, &ble, &wifi);
+        CHECK(ble && wifi);
+        network_ready = false;
+        unsigned completed = completed_cycles;
+        CHECK(cycle(s));
+        CHECK(completed_cycles == completed + 1);
+        CHECK(nm_esp_state_monitor_count(s) == 3);
+        yyjson_mut_val *pings = GET(data(), "PingInfos");
+        CHECK(SIZE(pings) == 2 && message_count == 0);
+        for (size_t i = 0; i < SIZE(pings); ++i)
+            CHECK(number(AT(pings, i), "MonitorPingInfoID") != 7);
+        network_ready = true;
+        CHECK(cycle(s));
+        pings = GET(data(), "PingInfos");
+        CHECK(SIZE(pings) == 5);
+        unsigned network_pings = 0;
+        for (size_t i = 0; i < SIZE(pings); ++i)
+            network_pings += number(AT(pings, i), "MonitorPingInfoID") == 7;
+        CHECK(network_pings == 1);
+        drop_during_network_probe = true;
+        endpoint_result.ok = false;
+        CHECK(cycle(s));
+        CHECK(!network_ready);
+        pings = GET(data(), "PingInfos");
+        CHECK(SIZE(pings) == 7);
+        CHECK(number(info(), "PacketsLost") == 0);
+        nm_esp_state_free(s);
+    }
+}
+
+static void test_fast_backlog_delivery(void)
+{
+    const char *sensor = "{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"AA:BB:CC:DD:EE:FF\","
+                         "\"EndPointType\":\"blebroadcast\",\"Enabled\":true}]}";
+    for (unsigned parasite = 0; parasite < 2; ++parasite) {
+        reset();
+        nm_test_ping_mode = parasite ? NM_PING_STORAGE_NVS : NM_PING_STORAGE_SD;
+        config.parasite_wifi_max_cycles = parasite ? 4 : 0;
+        config.max_pending_ping_infos = 128;
+        nm_esp_state *s = initialized(sensor);
+        network_ready = false;
+        for (unsigned i = 0; i < 6; ++i)
+            CHECK(cycle(s));
+        nm_esp_state_free(s);
+        s = nm_esp_state_new(&config);
+        CHECK(s && nm_esp_state_pending_ping_count(s) == 6);
+        unsigned saves = save_calls, completed = completed_cycles;
+        network_ready = true;
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(1, 2);
+        acknowledge(s, 2); /* Cannot skip the unacknowledged head page. */
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(0, 0);
+        acknowledge(s, 1);
+        nm_test_ping_fail_read = true;
+        CHECK(!nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(0, 0);
+        CHECK(nm_esp_state_pending_ping_count(s) == 4);
+        nm_test_ping_fail_read = false;
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(3, 2);
+        acknowledge(s, 3);
+        network_ready = false;
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(0, 0);
+        CHECK(nm_esp_state_pending_ping_count(s) == 3);
+        network_ready = true;
+        nm_esp_state_delivery_restart(s);
+        broker.fail_data = true;
+        CHECK(!nm_esp_state_deliver(s, &config, &broker));
+        CHECK(message_count == 1 && !messages[0].accepted);
+        clear_messages();
+        broker.fail_data = false;
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(4, 2);
+        acknowledge(s, 4);
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(6, 1); /* Ping 5 is retained without resending this pass. */
+        CHECK(nm_esp_state_pending_ping_count(s) == 2);
+        CHECK(save_calls == saves && completed_cycles == completed);
+        fail_save_at = save_calls + 1;
+        CHECK(!nm_esp_state_save(s));
+        CHECK(nm_esp_state_pending_ping_count(s) == 2);
+        nm_esp_state *restored = nm_esp_state_new(&config);
+        CHECK(restored && nm_esp_state_pending_ping_count(restored) == 6);
+        nm_esp_state_free(restored);
+        CHECK(nm_esp_state_save(s));
+        nm_esp_state_free(s);
+        s = nm_esp_state_new(&config);
+        CHECK(s && nm_esp_state_pending_ping_count(s) == 2);
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(5, 2);
+        nm_esp_state_free(s);
+    }
+    nm_test_ping_reset();
+}
+
 static void test_storage_backed_offline(void)
 {
     for (unsigned concurrent = 0; concurrent < 2; ++concurrent) {
@@ -1580,6 +1745,9 @@ int main(int argc, char **argv)
     } tests[] = {{"first_sync_correction", test_first_sync_correction},
                  {"storage_delivery_ack_window", test_storage_delivery_ack_window},
                  {"storage_backed_offline", test_storage_backed_offline},
+                 {"radio_demand", test_radio_demand},
+                 {"parasite_offline_probes", test_parasite_offline_probes},
+                 {"fast_backlog_delivery", test_fast_backlog_delivery},
                  {"ble_cycle_buffer", test_ble_cycle_buffer},
                  {"measurement_limits", test_measurement_limits},
                  {"measurement_samples", test_measurement_samples},

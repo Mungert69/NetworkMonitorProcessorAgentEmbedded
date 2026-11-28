@@ -5,8 +5,25 @@
 #define NM_ESP_H
 typedef struct {
     const char *wifi_ssid, *wifi_password;
-    bool wifi_setup;
+    bool wifi_setup, auth_device;
+    unsigned parasite_wifi_max_cycles;
+    unsigned wifi_max_tx_power_dbm;
 } nm_esp_config;
+bool nm_esp_ota_pending(void);
+#define NM_STATUS_LED_H
+static bool led_hourly_wait;
+static void nm_status_led_hourly_wait(bool waiting)
+{
+    led_hourly_wait = waiting;
+}
+static void nm_status_led_wifi(bool connected)
+{
+    (void)connected;
+}
+static void nm_status_led_clock(bool synced)
+{
+    (void)synced;
+}
 #define time test_time
 #define settimeofday test_settimeofday
 #include "../../firmware/main/network.c"
@@ -14,8 +31,11 @@ typedef struct {
 #undef settimeofday
 static int64_t now_us, saved_clock;
 static time_t wall;
-static unsigned connects, ntp_inits, ntp_stops, tasks;
+static unsigned connects, ntp_inits, ntp_stops, tasks, wifi_starts, wifi_stops;
+static unsigned power_sets;
+static int8_t power_units;
 static bool init_fail, task_fail, ntp_fail, connect_fail, auto_step, auto_reply;
+static bool ota_pending;
 static void (*sync_callback)(struct timeval *);
 time_t test_time(time_t *out)
 {
@@ -32,6 +52,10 @@ int test_settimeofday(const struct timeval *tv, const void *zone)
 int64_t esp_timer_get_time(void)
 {
     return now_us;
+}
+bool nm_esp_ota_pending(void)
+{
+    return ota_pending;
 }
 int64_t nm_esp_storage_clock_load(void)
 {
@@ -101,6 +125,19 @@ int esp_wifi_set_config(int interface, const wifi_config_t *config)
 }
 int esp_wifi_start(void)
 {
+    ++wifi_starts;
+    return ESP_OK;
+}
+int esp_wifi_set_max_tx_power(int8_t power)
+{
+    assert(wifi_starts == wifi_stops + 1);
+    ++power_sets;
+    power_units = power;
+    return ESP_OK;
+}
+int esp_wifi_stop(void)
+{
+    ++wifi_stops;
     return ESP_OK;
 }
 int esp_wifi_connect(void)
@@ -126,7 +163,21 @@ const char *esp_err_to_name(int error)
 }
 static void reset(void)
 {
-    atomic_store(&online, false);
+    atomic_store(&wifi_link, NM_WIFI_ACCEPT_IP);
+    atomic_store(&cycle_count, 0);
+    atomic_store(&parasite_limit, 0);
+    atomic_store(&awaiting_monitor_policy, false);
+    nm_network_hourly(false);
+    hourly_running = hourly_window = false;
+    hourly_due = hourly_deadline = 0;
+    atomic_store(&disconnects, 0);
+    retry_cycle = cycle_delay = attempt_disconnects = 0;
+    wifi_deadline = 0;
+    wifi_attempting = wifi_running = wifi_was_online = false;
+    wifi_starts = wifi_stops = 0;
+    power_sets = 0;
+    power_units = 0;
+    ota_pending = false;
     atomic_store(&fresh_request, false);
     atomic_store(&sync_generation, 0);
     atomic_store(&correction_available, false);
@@ -145,12 +196,134 @@ static void step(unsigned seconds)
     now_us = (int64_t)seconds * 1000000;
     network_step(now_us);
 }
+static void parasite_retries(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 4;
+    c.wifi_max_tx_power_dbm = 2;
+    assert(nm_esp_wifi_connect(&c));
+    step(0);
+    assert(connects == 0);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    assert(connects == 1 && wifi_starts == 1 && wifi_stops == 0);
+    assert(power_sets == 1 && power_units == 8);
+    step(19);
+    assert(wifi_stops == 0);
+    step(20); /* No IP, even without a disconnect event. */
+    assert(connects == 1 && wifi_stops == 1 && cycle_delay == 1);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    assert(!nm_network_has_ip()); /* An IP event after stop cannot resume probes. */
+    step(3600);
+    assert(connects == 1); /* Time alone cannot trigger another attempt. */
+    unsigned second = 3600;
+    for (unsigned round = 0; round < 4; ++round) {
+        unsigned wait = round < 2 ? 1U << round : 4;
+        unsigned before = connects;
+        assert(cycle_delay == wait);
+        for (unsigned i = 1; i < wait; ++i) {
+            nm_network_cycle_complete();
+            step(++second);
+            assert(connects == before);
+        }
+        nm_network_cycle_complete();
+        step(++second);
+        assert(connects == before + 1);
+        assert(power_sets == wifi_starts && power_units == 8);
+        wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+        step(++second);
+        assert(wifi_starts == wifi_stops);
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        nm_network_cycle_complete();
+    step(++second);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    step(++second);
+    assert(nm_network_has_ip() && cycle_delay == 0);
+    unsigned before = connects;
+    wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+    step(++second);
+    assert(connects == before && cycle_delay == 1 && wifi_starts == wifi_stops);
+    nm_network_cycle_complete();
+    connect_fail = true;
+    step(++second);
+    assert(connects == before + 1 && cycle_delay == 2 && wifi_starts == wifi_stops);
+
+    reset();
+    c.auth_device = true;
+    assert(nm_esp_wifi_connect(&c));
+    connect_fail = true;
+    step(0);
+    step(5);
+    assert(connects == 2 && wifi_stops == 0); /* Enrollment still needs Wi-Fi retries. */
+    reset();
+    c.auth_device = false;
+    ota_pending = true;
+    assert(nm_esp_wifi_connect(&c));
+    connect_fail = true;
+    step(0);
+    step(5);
+    assert(connects == 2 && wifi_stops == 0); /* OTA verification pauses monitoring cycles. */
+    ota_pending = false;
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+    step(6);
+    assert(connects == 2 && wifi_stops == 1 && cycle_delay == 1);
+}
+
+static void hourly_retries(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 4;
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    assert(connects == 1 && wifi_starts == 1);
+    assert(!led_hourly_wait);
+    step(20);
+    assert(wifi_stops == 1 && !hourly_window);
+    assert(led_hourly_wait);
+    for (unsigned i = 0; i < 64; ++i)
+        nm_network_cycle_complete();
+    step(3599);
+    assert(connects == 1);
+    step(3600);
+    assert(connects == 2);
+    assert(!led_hourly_wait);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    step(3719);
+    assert(nm_network_has_ip());
+    step(3720);
+    assert(wifi_stops == 2 && !nm_network_has_ip());
+    assert(led_hourly_wait);
+    step(7200);
+    assert(connects == 3);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+    step(7201);
+    assert(wifi_stops == 3 && !hourly_window);
+    nm_network_hourly(false);
+    step(7202);
+    assert(connects == 4 && wifi_starts == 4);
+    assert(!led_hourly_wait);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    nm_network_hourly(true);
+    step(7203);
+    assert(connects == 4 && hourly_window);
+    nm_network_hourly(false);
+    step(7204);
+    assert(connects == 4 && nm_network_has_ip());
+}
+
 int main(void)
 {
     nm_esp_config c = {.wifi_ssid = "test", .wifi_password = "password"};
     reset();
     assert(nm_esp_wifi_connect(&c)); /* Offline startup returns without waiting. */
     assert(tasks == 1 && now_us == 0 && wall == 1640995200 && !nm_network_ready());
+    assert(power_sets == 0);
     connect_fail = true;
     step(0);
     assert(connects == 1);
@@ -226,5 +399,13 @@ int main(void)
     assert(ntp_inits == 1 && !nm_network_ready());
     step(60);
     assert(ntp_inits == 2);
-    puts("network offline startup/backoff/readiness/NTP recovery/OTA tests passed");
+    reset();
+    c.wifi_max_tx_power_dbm = 20;
+    assert(nm_esp_wifi_connect(&c));
+    assert(power_sets == 0 && connects == 0);
+    step(0);
+    assert(power_sets == 0 && connects == 1);
+    parasite_retries(c);
+    hourly_retries(c);
+    puts("network normal and parasite retry, readiness, NTP and OTA tests passed");
 }

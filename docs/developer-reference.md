@@ -135,7 +135,7 @@ processor implementation in this repository.
 | `status_led.*` | Optional single-owner RGB boot/connectivity indicator and nonblocking host-probe flashes |
 | `config.c`, `config_reset.c`, `network.c` | Config persistence/binding, durable serial resets, background Wi-Fi/time and atomic send readiness |
 | `enrollment.c`, `enrollment_oauth.c`, `enrollment_http.c`, `enrollment_registration.c` | Enrollment sequence, device OAuth/identity, bounded HTTPS, signed broker registration |
-| `processor.c`, `processor_mqtt.c`, `processor_commands.c` | Runtime loop, MQTT callback/queue ownership, validated command dispatch |
+| `processor.c`, `processor_mqtt.c`, `processor_commands.c` | Runtime loop and monitor-driven radio demand, MQTT callback/queue ownership, validated command dispatch |
 | `processor_cmd.c`, `cmd_processor_message.*` | Bounded command worker/replies and .NET output codec |
 | `cmd_processor_catalog.*`, `cmd_arguments.*`, `cmd_output.*` | Fixed typed command dispatch, bounded CLI parsing and owned PSRAM output |
 | `quantum_*_cmd_processor.*`, `openssl_cmd_processor.*`, `nmap_cmd_processor.*` | Individual command policies; keep transport and provider handles out of these interfaces |

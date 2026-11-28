@@ -21,6 +21,9 @@ nm_ping_backlog *nm_ping_backlog_open(yyjson_mut_val *snapshot, nm_model *model,
 void nm_ping_backlog_free(nm_ping_backlog *backlog);
 /* Adds a bounded delivery window transactionally; no model changes on failure. */
 bool nm_ping_backlog_load(nm_ping_backlog *backlog, nm_model *model);
+/* Retire acknowledged pages in RAM and load further committed pages if room exists. */
+bool nm_ping_backlog_refill(nm_ping_backlog *backlog, nm_model *model);
+uint64_t nm_ping_backlog_window_end(const nm_ping_backlog *backlog);
 /* Called after all accepted probes drain and publication is attempted. Writes
  * immutable new pages before committing the existing NVS root snapshot, which
  * contains queue cursors/ack masks, not the stored PingInfos. Only successful
@@ -45,10 +48,11 @@ bool nm_ping_backlog_room(nm_ping_backlog *backlog, size_t maximum_results);
 bool nm_ping_backlog_sequence_safe(nm_ping_backlog *backlog, uint32_t sequence,
                                    size_t maximum_results);
 uint64_t nm_ping_backlog_pending(const nm_ping_backlog *backlog, const nm_model *model);
-/* Filter an owned COW publication view to the retained delivery window. Newly
- * produced readings become eligible on the next cycle after their store commit.
- * Thus every published unacknowledged reading remains resident for ack matching. */
-void nm_ping_backlog_delivery_view(const nm_ping_backlog *backlog, nm_model *view);
+/* Filter an owned COW publication view to retained pages at or above first_page.
+ * New readings become eligible after their store commit. Every published
+ * unacknowledged reading remains resident for acknowledgement matching. */
+void nm_ping_backlog_delivery_view(const nm_ping_backlog *backlog, nm_model *view,
+                                   uint64_t first_page);
 nm_ping_backlog_stats nm_ping_backlog_status(nm_ping_backlog *backlog, const nm_model *model,
                                              uint64_t monotonic_seconds);
 #endif

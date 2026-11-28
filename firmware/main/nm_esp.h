@@ -31,6 +31,8 @@ typedef struct {
     unsigned max_task_queue_size;
     unsigned max_outstanding_endpoint_operations;
     unsigned poll_seconds;
+    unsigned parasite_wifi_max_cycles; /* Zero selects the normal retry policy. */
+    unsigned wifi_max_tx_power_dbm; /* Zero leaves the driver default. */
     bool is_quantum_capable;
     bool auth_device;
     bool wifi_setup;
@@ -129,6 +131,8 @@ void nm_esp_state_set_probe_executor(nm_esp_state *state, nm_probe_executor *exe
 size_t nm_esp_state_monitor_count(const nm_esp_state *state);
 /* Processor-task read only; includes readings awaiting application acknowledgement. */
 size_t nm_esp_state_pending_ping_count(const nm_esp_state *state);
+/* Processor task only. Reports enabled, supported monitor types. */
+void nm_esp_state_radio_demand(const nm_esp_state *state, bool *ble, bool *wifi);
 bool nm_esp_state_init(nm_esp_state *state, const nm_esp_config *config, yyjson_mut_val *data);
 bool nm_esp_state_updates(nm_esp_state *state, const nm_esp_config *config,
                           yyjson_mut_val *updates);
@@ -140,6 +144,11 @@ bool nm_esp_state_user_event(nm_esp_state *state, yyjson_mut_val *data);
  * never per probe/command. Success releases newly stored readings from RAM;
  * failure retains live state and pauses new probes until the next save retry. */
 bool nm_esp_state_save(nm_esp_state *state);
+/* Processor task only. Borrowed state/config/client; refills and publishes committed
+ * readings between cycles. A new broker session retries retained readings. */
+void nm_esp_state_delivery_restart(nm_esp_state *state);
+bool nm_esp_state_deliver(nm_esp_state *state, const nm_esp_config *config,
+                          esp_mqtt_client_handle_t client);
 bool nm_esp_state_cycle(nm_esp_state *state, const nm_esp_config *config,
                         esp_mqtt_client_handle_t client);
 bool nm_esp_state_ack(nm_esp_state *state, yyjson_mut_val *response);

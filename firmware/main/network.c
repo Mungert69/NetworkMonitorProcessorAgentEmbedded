@@ -18,10 +18,22 @@
 #include <time.h>
 
 static const char *TAG = "nm_network";
-static atomic_bool online, fresh_request, correction_available, correction_applied;
+/* IP acceptance, current IP and the acquisition latch share a word so a
+ * delayed callback cannot mark a stopped radio online. */
+enum { NM_WIFI_ACCEPT_IP = 1, NM_WIFI_HAS_IP = 2, NM_WIFI_ACQUIRED_IP = 4 };
+static atomic_uint wifi_link = NM_WIFI_ACCEPT_IP;
+static atomic_bool fresh_request, correction_available, correction_applied;
 static int64_t boot_us, boot_utc, correction_offset;
 static bool recording_started; /* Written before task/callback creation. */
 static atomic_uint sync_generation;
+static atomic_uint cycle_count, parasite_limit, disconnects;
+static atomic_bool awaiting_monitor_policy, hourly_requested;
+static bool hourly_running, hourly_window;
+static int64_t hourly_due, hourly_deadline;
+static unsigned retry_cycle, cycle_delay, attempt_disconnects;
+static unsigned wifi_max_tx_power_dbm;
+static bool wifi_running, wifi_attempting, wifi_was_online;
+static int64_t wifi_deadline;
 /* Network task owns all retries and SNTP lifecycle; callbacks only signal. */
 static unsigned retry_index;
 static int64_t wifi_due, ntp_due;
@@ -35,9 +47,26 @@ bool nm_network_time_synced(void)
 {
     return atomic_load(&sync_generation) != 0;
 }
+bool nm_network_has_ip(void)
+{
+    return (atomic_load(&wifi_link) & NM_WIFI_HAS_IP) != 0;
+}
+void nm_network_cycle_complete(void)
+{
+    atomic_fetch_add(&cycle_count, 1);
+}
+void nm_network_monitoring_started(unsigned parasite_max_cycles)
+{
+    atomic_store(&parasite_limit, parasite_max_cycles);
+    atomic_store(&awaiting_monitor_policy, false);
+}
+void nm_network_hourly(bool enabled)
+{
+    atomic_store(&hourly_requested, enabled);
+}
 bool nm_network_ready(void)
 {
-    return atomic_load(&online) && atomic_load(&correction_applied);
+    return nm_network_has_ip() && atomic_load(&correction_applied);
 }
 time_t nm_network_recording_time(void)
 {
@@ -74,22 +103,171 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        atomic_store(&online, false);
+        atomic_fetch_and(&wifi_link, ~(unsigned)NM_WIFI_HAS_IP);
+        atomic_fetch_add(&disconnects, 1);
         nm_status_led_wifi(false);
         const wifi_event_sta_disconnected_t *event = data;
         ESP_LOGW(TAG, "Wi-Fi disconnected reason=%u; network task will retry",
                  event ? (unsigned)event->reason : 0u);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        atomic_store(&online, true);
+        unsigned link = atomic_load(&wifi_link);
+        do {
+            if (!(link & NM_WIFI_ACCEPT_IP) || (link & NM_WIFI_HAS_IP))
+                return;
+        } while (!atomic_compare_exchange_weak(&wifi_link, &link,
+                                               link | NM_WIFI_HAS_IP | NM_WIFI_ACQUIRED_IP));
         nm_status_led_wifi(true);
         ESP_LOGI(TAG, "Wi-Fi connected and IP assigned");
+    }
+}
+static bool stop_wifi_radio(void)
+{
+    atomic_store(&wifi_link, 0);
+    if (wifi_running) {
+        esp_err_t error = esp_wifi_stop();
+        if (error != ESP_OK && error != ESP_ERR_WIFI_NOT_STARTED) {
+            ESP_LOGW(TAG, "Wi-Fi stop failed: %s", esp_err_to_name(error));
+            return false;
+        }
+        wifi_running = false;
+    }
+    nm_status_led_wifi(false);
+    wifi_attempting = false;
+    wifi_was_online = false;
+    return true;
+}
+
+static void parasite_wait(unsigned limit)
+{
+    unsigned link = atomic_load(&wifi_link);
+    do {
+        if (link & NM_WIFI_HAS_IP)
+            return; /* An IP reply arrived while the task was checking the attempt. */
+    } while (!atomic_compare_exchange_weak(&wifi_link, &link, 0));
+    if (link & NM_WIFI_ACQUIRED_IP)
+        cycle_delay = 0;
+    if (!stop_wifi_radio())
+        return;
+    cycle_delay = cycle_delay ? cycle_delay * 2 : 1;
+    if (cycle_delay > limit)
+        cycle_delay = limit;
+    retry_cycle = atomic_load(&cycle_count);
+    ESP_LOGI(TAG, "Wi-Fi off; retry after %u monitoring cycles", cycle_delay);
+}
+static esp_err_t start_wifi_radio(void)
+{
+    esp_err_t error = esp_wifi_start();
+    if (error != ESP_OK || !wifi_max_tx_power_dbm)
+        return error;
+
+    /* ESP-IDF takes quarter-dBm units and maps them to supported power levels. */
+    esp_err_t power_error = esp_wifi_set_max_tx_power((int8_t)(wifi_max_tx_power_dbm * 4));
+    if (power_error == ESP_OK)
+        ESP_LOGI(TAG, "Wi-Fi transmit power limit requested: %u dBm", wifi_max_tx_power_dbm);
+    else
+        ESP_LOGW(TAG, "Wi-Fi transmit power limit failed; using driver settings: %s",
+                 esp_err_to_name(power_error));
+    return ESP_OK;
+}
+
+static bool connect_wifi_radio(int64_t now)
+{
+    esp_err_t error = wifi_running ? ESP_OK : start_wifi_radio();
+    if (error == ESP_OK) {
+        wifi_running = true;
+        atomic_store(&wifi_link, NM_WIFI_ACCEPT_IP);
+        attempt_disconnects = atomic_load(&disconnects);
+        error = esp_wifi_connect();
+    }
+    if (error != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi attempt failed: %s", esp_err_to_name(error));
+        return false;
+    }
+    wifi_attempting = true;
+    wifi_deadline = now + INT64_C(20000000);
+    return true;
+}
+
+static void hourly_step(int64_t now)
+{
+    if (!hourly_window) {
+        if (now < hourly_due) {
+            if (!wifi_running || stop_wifi_radio())
+                nm_status_led_hourly_wait(true);
+            return;
+        }
+        nm_status_led_hourly_wait(false);
+        hourly_due = now + INT64_C(3600000000);
+        hourly_deadline = now + INT64_C(120000000);
+        hourly_window = true;
+        ESP_LOGI(TAG, "Hourly Wi-Fi check-in started");
+        if (nm_network_has_ip())
+            return;
+        if (wifi_attempting && now < wifi_deadline)
+            return;
+        if (connect_wifi_radio(now))
+            return;
+    } else if (now < hourly_deadline) {
+        unsigned link = atomic_load(&wifi_link);
+        if ((link & NM_WIFI_HAS_IP) ||
+            (!(link & NM_WIFI_ACQUIRED_IP) && wifi_attempting && now < wifi_deadline &&
+             attempt_disconnects == atomic_load(&disconnects)))
+            return;
+    }
+    hourly_window = false;
+    if (stop_wifi_radio())
+        nm_status_led_hourly_wait(true);
+    ESP_LOGI(TAG, "Hourly Wi-Fi check-in ended");
+}
+
+static void parasite_step(int64_t now, unsigned limit)
+{
+    unsigned link = atomic_fetch_and(&wifi_link, ~(unsigned)NM_WIFI_ACQUIRED_IP);
+    if (link & (NM_WIFI_HAS_IP | NM_WIFI_ACQUIRED_IP)) {
+        wifi_was_online = true;
+        cycle_delay = 0;
+        wifi_attempting = false;
+    }
+    if (link & NM_WIFI_HAS_IP)
+        return;
+    if (wifi_attempting && now < wifi_deadline && attempt_disconnects == atomic_load(&disconnects))
+        return;
+    if (wifi_attempting || wifi_was_online) {
+        parasite_wait(limit);
+        return;
+    }
+    if (atomic_load(&cycle_count) - retry_cycle < cycle_delay)
+        return;
+    if (!connect_wifi_radio(now)) {
+        wifi_attempting = true;
+        wifi_deadline = now;
+        parasite_wait(limit);
     }
 }
 /* One nonblocking service step; also exercised directly by native tests. */
 static void network_step(int64_t now)
 {
-    bool connected = atomic_load(&online);
-    if (!connected && now >= wifi_due) {
+    if (atomic_load(&awaiting_monitor_policy))
+        return;
+    bool connected = nm_network_has_ip();
+    unsigned limit = atomic_load(&parasite_limit);
+    bool hourly = limit && atomic_load(&hourly_requested);
+    if (hourly != hourly_running) {
+        hourly_running = hourly;
+        hourly_window = false;
+        hourly_due = now;
+        if (!hourly) {
+            nm_status_led_hourly_wait(false);
+            cycle_delay = 0;
+            wifi_attempting = false;
+            wifi_was_online = false;
+        }
+    }
+    if (hourly)
+        hourly_step(now);
+    else if (limit)
+        parasite_step(now, limit);
+    else if (!connected && now >= wifi_due) {
         esp_err_t error = esp_wifi_connect();
         unsigned delay = retry_seconds[retry_index];
         if (retry_index + 1 < sizeof(retry_seconds) / sizeof(retry_seconds[0]))
@@ -97,6 +275,7 @@ static void network_step(int64_t now)
         wifi_due = now + (int64_t)delay * 1000000;
         ESP_LOGI(TAG, "Wi-Fi attempt: %s; next retry in %u s", esp_err_to_name(error), delay);
     }
+    connected = nm_network_has_ip();
     if (connected) {
         retry_index = 0;
         /* A later loss gets one prompt attempt, then the normal backoff. */
@@ -151,7 +330,7 @@ static void network_task(void *arg)
  * this caller waits; monitoring startup and cycles never use this function. */
 bool nm_esp_clock_sync(void)
 {
-    if (!atomic_load(&online))
+    if (!nm_network_has_ip())
         return false;
     unsigned generation = atomic_load(&sync_generation);
     atomic_store(&fresh_request, true);
@@ -195,16 +374,26 @@ bool nm_esp_wifi_connect(const nm_esp_config *config)
     memcpy(wifi.sta.password, config->wifi_password, strlen(config->wifi_password));
     wifi.sta.threshold.authmode = *config->wifi_password ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
-        esp_wifi_set_config(WIFI_IF_STA, &wifi) != ESP_OK || esp_wifi_start() != ESP_OK)
+        esp_wifi_set_config(WIFI_IF_STA, &wifi) != ESP_OK)
         return false;
+    unsigned limit = config->auth_device || config->wifi_setup || nm_esp_ota_pending()
+                         ? 0
+                         : config->parasite_wifi_max_cycles;
+    wifi_max_tx_power_dbm = config->parasite_wifi_max_cycles ? config->wifi_max_tx_power_dbm : 0;
+    if (!limit) {
+        if (start_wifi_radio() != ESP_OK)
+            return false;
+        wifi_running = true;
+    }
+    atomic_store(&awaiting_monitor_policy, limit != 0);
     if (xTaskCreate(network_task, "nm_network", 4096, NULL, 2, NULL) != pdPASS)
         return false;
     if (config->wifi_setup) {
         /* Interactive provisioning still needs a bounded connectivity check. */
         int64_t deadline = esp_timer_get_time() + INT64_C(30000000);
-        while (!atomic_load(&online) && esp_timer_get_time() < deadline)
+        while (!nm_network_has_ip() && esp_timer_get_time() < deadline)
             vTaskDelay(pdMS_TO_TICKS(100));
-        return atomic_load(&online);
+        return nm_network_has_ip();
     }
     return true;
 }

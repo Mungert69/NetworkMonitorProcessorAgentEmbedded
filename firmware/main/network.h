@@ -6,6 +6,13 @@
 /* Atomic, nonblocking queries. Ready requires IP, an NTP reply and committed timestamp correction
  * in this boot. Once synchronized, temporary NTP failure does not invalidate a running clock. */
 bool nm_network_ready(void);
+bool nm_network_has_ip(void);
+/* Called by the processor after each completed monitoring cycle. */
+void nm_network_cycle_complete(void);
+/* Called by the processor once enrollment and startup have finished. */
+void nm_network_monitoring_started(unsigned parasite_max_cycles);
+/* Processor requests hourly check-ins instead of cycle-based retries. */
+void nm_network_hourly(bool enabled);
 bool nm_network_time_synced(void);
 /* Provisional monotonic recording timeline until the processor commits the
  * one-time correction. Offset is published once and remains stable this boot. */

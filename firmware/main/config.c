@@ -101,6 +101,21 @@ bool nm_esp_config_bind(nm_esp_config *config, yyjson_mut_val *root)
                  NM_ENDPOINT_MAX_OPERATIONS);
         return false;
     }
+    yyjson_mut_val *parasite = yyjson_mut_obj_get(root, "ParasiteMode");
+    unsigned max_cycles = 64;
+    if ((parasite && !yyjson_mut_is_bool(parasite)) ||
+        (yyjson_mut_obj_get(root, "ParasiteWiFiMaxCycles") &&
+         !parse_uint(root, "ParasiteWiFiMaxCycles", 1, 1024, &max_cycles))) {
+        ESP_LOGE(TAG, "ParasiteMode must be boolean and ParasiteWiFiMaxCycles must be 1-1024");
+        return false;
+    }
+    config->parasite_wifi_max_cycles = yyjson_mut_is_true(parasite) ? max_cycles : 0;
+    config->wifi_max_tx_power_dbm = 0;
+    if (yyjson_mut_obj_get(root, "WiFiMaxTxPowerDbm") &&
+        !parse_uint(root, "WiFiMaxTxPowerDbm", 2, 20, &config->wifi_max_tx_power_dbm)) {
+        ESP_LOGE(TAG, "WiFiMaxTxPowerDbm must be an integer from 2 to 20");
+        return false;
+    }
     yyjson_mut_val *auth = yyjson_mut_obj_get(root, "AuthDevice");
     if (auth && !yyjson_mut_is_bool(auth) &&
         !(yyjson_mut_is_str(auth) && (!strcmp(yyjson_mut_get_str(auth), "true") ||

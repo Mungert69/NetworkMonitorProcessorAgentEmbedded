@@ -28,6 +28,7 @@ struct nm_esp_state {
     nm_probe_executor *executor;
     uint64_t generation; /* Owner-task configuration/reset epoch; never serialized. */
     nm_ping_backlog *backlog;
+    uint64_t delivery_page; /* First page not yet submitted in this delivery pass. */
     bool time_started, time_done;
 };
 #define GET yyjson_mut_obj_get
@@ -221,6 +222,28 @@ size_t nm_esp_state_pending_ping_count(const nm_esp_state *s)
                                    : s->core.pings.count)
              : 0;
 }
+static bool is_ble_endpoint(const char *type)
+{
+    return type && (!strcmp(type, "blebroadcast") || !strcmp(type, "blebroadcastlisten"));
+}
+
+void nm_esp_state_radio_demand(const nm_esp_state *s, bool *ble, bool *wifi)
+{
+    *ble = *wifi = false;
+    for (size_t i = 0; i < s->core.infos.count && !(*ble && *wifi); ++i) {
+        const nm_monitor_record *info = (const nm_monitor_record *)s->core.infos.items[i];
+        const nm_monitor_record *host = nm_model_host(&s->core, info->MonitorIPID);
+        if (!info->Enabled || (nm_record_has(&info->base, NM_M_IsEnabled) && !info->IsEnabled) ||
+            !host || !host->Enabled ||
+            (nm_record_has(&host->base, NM_M_IsEnabled) && !host->IsEnabled) ||
+            !nm_esp_endpoint_supported(info->EndPointType))
+            continue;
+        if (is_ble_endpoint(info->EndPointType))
+            *ble = true;
+        else
+            *wifi = true;
+    }
+}
 bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *request)
 {
     nm_model next = {0};
@@ -396,14 +419,17 @@ static bool publish_all(nm_esp_state *s, const nm_esp_config *config,
     nm_model snapshot = {0};
     if (!nm_model_clone(&snapshot, &s->core))
         return false;
+    uint64_t end = s->backlog ? nm_ping_backlog_window_end(s->backlog) : 0;
     if (s->backlog)
-        nm_ping_backlog_delivery_view(s->backlog, &snapshot);
+        nm_ping_backlog_delivery_view(s->backlog, &snapshot, 0);
     uint64_t generation = s->generation;
     bool alerts = publish_alerts(s, &snapshot, generation, config, client);
     publication_cursor cursor = {.state = s, .generation = generation};
-    bool data = nm_monitor_batch_send(config, client, &snapshot, continue_batch, &cursor);
+    bool data = nm_monitor_batch_send(config, client, &snapshot, false, continue_batch, &cursor);
     bool current = publication_continue(s, generation);
     nm_model_close(&snapshot);
+    if (data && current)
+        s->delivery_page = end;
     return alerts && data && current;
 }
 static bool refresh_publication_dates(nm_esp_state *s)
@@ -414,6 +440,38 @@ static bool refresh_publication_dates(nm_esp_state *s)
     if (!nm_model_clone(&next, &s->core))
         return false;
     return apply(s, &next, nm_model_publication_date(&next, when));
+}
+
+void nm_esp_state_delivery_restart(nm_esp_state *s)
+{
+    s->delivery_page = 0;
+}
+
+bool nm_esp_state_deliver(nm_esp_state *s, const nm_esp_config *config,
+                          esp_mqtt_client_handle_t client)
+{
+    if (!s->backlog || !client || !nm_network_ready() || nm_esp_state_time_paused(s))
+        return true;
+    if (!nm_ping_backlog_refill(s->backlog, &s->core))
+        return false;
+    uint64_t end = nm_ping_backlog_window_end(s->backlog);
+    if (end <= s->delivery_page)
+        return true;
+    if (!refresh_publication_dates(s))
+        return false;
+    nm_model snapshot = {0};
+    if (!nm_model_clone(&snapshot, &s->core))
+        return false;
+    nm_ping_backlog_delivery_view(s->backlog, &snapshot, s->delivery_page);
+    publication_cursor cursor = {.state = s, .generation = s->generation};
+    bool sent = !snapshot.pings.count ||
+                nm_monitor_batch_send(config, client, &snapshot, true, continue_batch, &cursor);
+    nm_model_close(&snapshot);
+    if (sent && publication_continue(s, cursor.generation)) {
+        s->delivery_page = end;
+        return true;
+    }
+    return false;
 }
 
 static double schedule_random(void *context)
@@ -435,11 +493,16 @@ static bool record_limit_breach(nm_model *model, int32_t id, const char *type,
                                  : (type && !strcmp(type, "blebroadcast") ? "raw value" : "ms"),
         when);
 }
+static bool probe_available(const nm_esp_config *config, const char *type)
+{
+    return !config->parasite_wifi_max_cycles || nm_network_has_ip() || is_ble_endpoint(type);
+}
+
 /* Apply one finished probe to a fresh candidate and commit it. Returns true
  * when a reply was consumed, so the caller can decrement its own accounting,
  * whether or not the monitor still existed; *cycle_ok turns false on a hard
  * clone/commit failure. */
-static bool drain_probe(nm_esp_state *s, bool *cycle_ok)
+static bool drain_probe(nm_esp_state *s, const nm_esp_config *config, bool *cycle_ok)
 {
     nm_probe_reply reply;
     if (!s->executor->poll(s->executor->context, &reply, 100))
@@ -447,6 +510,11 @@ static bool drain_probe(nm_esp_state *s, bool *cycle_ok)
     if (reply.generation != s->generation) {
         ESP_LOGI(TAG, "discarding obsolete probe id=%ld after configuration/reset",
                  (long)reply.monitor_id);
+        nm_esp_result_release(&reply.result);
+        return true;
+    }
+    const nm_monitor_record *live = nm_model_info(&s->core, reply.monitor_id);
+    if (live && !probe_available(config, live->EndPointType)) {
         nm_esp_result_release(&reply.result);
         return true;
     }
@@ -529,12 +597,20 @@ static bool run_sequential(nm_esp_state *s, const nm_esp_config *config)
         bool include = false;
         valid = nm_schedule_include(next.schedule, info, (int64_t)nm_network_recording_time(),
                                     schedule_random, NULL, nm_schedule_daily_hash(id), &include);
-        if (valid && include && host && nm_esp_endpoint_supported(type)) {
+        if (valid && include && host && nm_esp_endpoint_supported(type) &&
+            probe_available(config, type)) {
             char when[32];
             timestamp(when);
             uint32_t date =
                 (uint32_t)((uint64_t)nm_network_recording_time() - UINT64_C(1640995200));
             nm_esp_result result = nm_esp_endpoint_run(info);
+            if (!probe_available(config, type)) {
+                nm_esp_result_release(&result);
+                valid = apply(s, &next, valid);
+                if (!valid)
+                    break;
+                continue;
+            }
             if (result.disposition == NM_PROBE_LOCAL_FAILURE) {
                 ESP_LOGW(TAG, "probe id=%ld inconclusive: %s; pausing until next cycle", (long)id,
                          result.message);
@@ -589,7 +665,7 @@ static bool run_concurrent(nm_esp_state *s, const nm_esp_config *config)
          * at an unrelated wall-clock cycle deadline. */
         bool dispatch = true;
         while (outstanding >= capacity) {
-            if (drain_probe(s, &valid))
+            if (drain_probe(s, config, &valid))
                 --outstanding;
             if (s->yield && !s->yield(s->yield_context))
                 dispatch = false;
@@ -619,7 +695,8 @@ static bool run_concurrent(nm_esp_state *s, const nm_esp_config *config)
         bool include = false;
         valid = nm_schedule_include(next.schedule, info, (int64_t)nm_network_recording_time(),
                                     schedule_random, NULL, nm_schedule_daily_hash(id), &include);
-        bool probe = valid && include && host && nm_esp_endpoint_supported(info->EndPointType);
+        bool probe = valid && include && host && nm_esp_endpoint_supported(info->EndPointType) &&
+                     probe_available(config, info->EndPointType);
         /* Apply the schedule advance before draining: otherwise this candidate
          * could overwrite a drained result in the active RAM model. */
         valid = apply(s, &next, valid);
@@ -635,7 +712,7 @@ static bool run_concurrent(nm_esp_state *s, const nm_esp_config *config)
     }
     /* Reap in-flight probes so no reply leaks into a later cycle. */
     while (outstanding > 0) {
-        if (drain_probe(s, &valid))
+        if (drain_probe(s, config, &valid))
             --outstanding;
         if (s->yield)
             s->yield(s->yield_context);
@@ -702,5 +779,6 @@ bool nm_esp_state_cycle(nm_esp_state *s, const nm_esp_config *config,
     bool ble_saved = nm_ble_cycle_complete();
     if (!ble_saved)
         ESP_LOGE(TAG, "BLE snapshot allocation failed; history retained");
+    nm_network_cycle_complete();
     return probes && dated && saved && sent && ble_prepared && ble_saved;
 }

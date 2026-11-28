@@ -6,9 +6,11 @@
 #include "esp_heap_caps.h"
 #include "esp_chip_info.h"
 #include "esp_psram.h"
+#include "esp_pm.h"
 #include "esp_system.h"
 #include "nm_esp.h"
 #include "ble_scanner.h"
+#include "ble_buffer.h"
 #include "status_led.h"
 #include "network.h"
 #include "freertos/FreeRTOS.h"
@@ -48,6 +50,19 @@ void app_main(void)
         nm_status_led_stage(NM_LED_ERROR);
         return;
     }
+    bool parasite = config.parasite_wifi_max_cycles != 0;
+    nm_status_led_dim(parasite);
+#if CONFIG_PM_ENABLE
+    if (parasite) {
+        const esp_pm_config_t power = {
+            .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+            .min_freq_mhz = 40,
+            .light_sleep_enable = false,
+        };
+        if (esp_pm_configure(&power) != ESP_OK)
+            puts("CPU frequency scaling unavailable; continuing processor startup.");
+    }
+#endif
     bool setting_up = config.wifi_setup;
     if (setting_up && !nm_esp_serial_wifi_setup(&config)) {
         puts("ESP32_S3_WIFI_SETUP_FAILED");
@@ -76,7 +91,7 @@ void app_main(void)
         puts("ESP32_S3_WIFI_SETUP_SAVE_FAILED");
         esp_restart();
     }
-    if (!nm_ble_scanner_start()) {
+    if (!nm_ble_buffer_init() || (!parasite && !nm_ble_scanner_start(false))) {
         puts("BLE scanner unavailable; continuing processor startup.");
     }
     if (config.auth_device) {

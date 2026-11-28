@@ -86,7 +86,8 @@ static bool send_pending_batch(yyjson_mut_doc *doc, const nm_esp_config *config,
 }
 
 bool nm_monitor_batch_send(const nm_esp_config *config, esp_mqtt_client_handle_t client,
-                           const nm_model *model, bool (*proceed)(void *), void *context)
+                           const nm_model *model, bool samples_only, bool (*proceed)(void *),
+                           void *context)
 {
     yyjson_mut_doc *doc = pending_batch(config, model);
     if (!doc)
@@ -106,6 +107,14 @@ bool nm_monitor_batch_send(const nm_esp_config *config, esp_mqtt_client_handle_t
             }
             if (!info)
                 break;
+            if (samples_only) {
+                while (cursor < model->pings.count &&
+                       ((nm_ping_record *)model->pings.items[cursor])->MonitorPingInfoID !=
+                           info->MonitorIPID)
+                    ++cursor;
+                if (cursor == model->pings.count)
+                    break;
+            }
             size_t original_cursor = cursor, added = 0;
             bool built = append_pending_chunk(doc, model, info, &cursor, &added, max_pings);
             if (!built) {
@@ -147,7 +156,7 @@ bool nm_monitor_batch_send(const nm_esp_config *config, esp_mqtt_client_handle_t
         } while (cursor < model->pings.count);
     }
     if ((!proceed || proceed(context)))
-        ok = send_pending_batch(doc, config, client) && ok;
+        ok = (samples_only && !batch_chunks) || send_pending_batch(doc, config, client);
     else
         ok = false;
 done:

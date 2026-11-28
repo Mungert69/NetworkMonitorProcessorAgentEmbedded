@@ -12,9 +12,10 @@
 #if defined(CONFIG_BT_NIMBLE_ENABLED) && CONFIG_BT_NIMBLE_ENABLED
 #include "host/ble_gap.h"
 #include "host/ble_hs.h"
+#include "esp_bt.h"
 #include "nimble/nimble_port.h"
-#include "nimble/nimble_port_freertos.h"
 #include <ctype.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -22,6 +23,11 @@ static const char *TAG = "nm_ble_scanner";
 enum { BLE_READY_BIT = 1U, BLE_FAILED_BIT = 2U };
 
 static EventGroupHandle_t scanner_events;
+static StaticEventGroup_t event_storage;
+static StaticSemaphore_t exit_storage;
+static SemaphoreHandle_t host_exited;
+static atomic_bool stopping;
+static bool host_running, teardown_failed;
 static uint8_t own_address_type;
 static int64_t next_advertisement_log_us;
 /* NimBLE host task is the sole writer of these callback diagnostics. */
@@ -50,10 +56,13 @@ static int scan_event(struct ble_gap_event *event, void *argument)
         int64_t now_us = esp_timer_get_time();
         item.capture_id = ++callback_arrivals;
         bool accepted = nm_ble_buffer_receive(&item, now_us);
-        if (accepted)
+        if (accepted) {
+            if (!callback_accepted)
+                ESP_LOGI(TAG, "First BLE advertisement received");
             ++callback_accepted;
-        else
+        } else {
             ++callback_failed;
+        }
         if (now_us >= next_advertisement_log_us) {
             /* Keep general discovery diagnostics bounded in busy RF areas. */
             next_advertisement_log_us = now_us + 10000000;
@@ -68,7 +77,7 @@ static int scan_event(struct ble_gap_event *event, void *argument)
         return 0;
     }
 
-    if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) {
+    if (event->type == BLE_GAP_EVENT_DISC_COMPLETE && !atomic_load(&stopping)) {
         /* An unexpected completion should not permanently disable BLE probes. */
         const struct ble_gap_disc_params parameters = {
             .filter_duplicates = 0,
@@ -126,7 +135,8 @@ static void start_discovery(void)
 
 static void nimble_synced(void)
 {
-    start_discovery();
+    if (!atomic_load(&stopping))
+        start_discovery();
 }
 
 static void nimble_reset(int reason)
@@ -140,21 +150,27 @@ static void nimble_host_task(void *argument)
 {
     (void)argument;
     nimble_port_run();
-    nimble_port_freertos_deinit();
+    xSemaphoreGive(host_exited);
+    vTaskDelete(NULL);
 }
 
-bool nm_ble_scanner_start(void)
+bool nm_ble_scanner_start(bool modem_sleep)
 {
-    if (scanner_events && (xEventGroupGetBits(scanner_events) & BLE_READY_BIT))
-        return true;
-    if (scanner_events)
+    if (teardown_failed)
         return false;
+    if (host_running)
+        return xEventGroupGetBits(scanner_events) & BLE_READY_BIT;
 
-    scanner_events = xEventGroupCreate();
-    if (!nm_ble_buffer_init() || !scanner_events) {
+    if (!scanner_events)
+        scanner_events = xEventGroupCreateStatic(&event_storage);
+    if (!host_exited)
+        host_exited = xSemaphoreCreateBinaryStatic(&exit_storage);
+    if (!nm_ble_buffer_init() || !scanner_events || !host_exited) {
         ESP_LOGE(TAG, "unable to allocate BLE scanner synchronization");
         return false;
     }
+    xEventGroupClearBits(scanner_events, BLE_READY_BIT | BLE_FAILED_BIT);
+    atomic_store(&stopping, false);
     esp_err_t error = nimble_port_init();
     if (error != ESP_OK) {
         ESP_LOGE(TAG, "NimBLE initialization failed: %s", esp_err_to_name(error));
@@ -163,9 +179,21 @@ bool nm_ble_scanner_start(void)
         return false;
     }
 
+#if CONFIG_BT_CTRL_MODEM_SLEEP
+    if (!modem_sleep && esp_bt_sleep_disable() != ESP_OK)
+        ESP_LOGW(TAG, "Could not disable Bluetooth modem sleep in normal mode");
+#else
+    (void)modem_sleep;
+#endif
     ble_hs_cfg.sync_cb = nimble_synced;
     ble_hs_cfg.reset_cb = nimble_reset;
-    nimble_port_freertos_init(nimble_host_task);
+    if (xTaskCreatePinnedToCore(nimble_host_task, "nimble_host", NIMBLE_HS_STACK_SIZE, NULL,
+                                configMAX_PRIORITIES - 4, NULL, NIMBLE_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "NimBLE host task unavailable");
+        teardown_failed = nimble_port_deinit() != ESP_OK;
+        return false;
+    }
+    host_running = true;
     EventBits_t bits = xEventGroupWaitBits(scanner_events, BLE_READY_BIT | BLE_FAILED_BIT, pdFALSE,
                                            pdFALSE, pdMS_TO_TICKS(10000));
     if (!(bits & BLE_READY_BIT)) {
@@ -175,11 +203,33 @@ bool nm_ble_scanner_start(void)
     return true;
 }
 
-#else
-bool nm_ble_scanner_start(void)
+void nm_ble_scanner_stop(void)
 {
+    if (!host_running)
+        return;
+    atomic_store(&stopping, true);
+    if (nimble_port_stop() != ESP_OK) {
+        atomic_store(&stopping, false);
+        ESP_LOGW(TAG, "NimBLE stop failed; will retry");
+        return;
+    }
+    xSemaphoreTake(host_exited, portMAX_DELAY);
+    host_running = false;
+    nm_ble_buffer_set_available(false);
+    teardown_failed = nimble_port_deinit() != ESP_OK;
+    if (!teardown_failed)
+        ESP_LOGI(TAG, "Bluetooth controller stopped");
+}
+
+#else
+bool nm_ble_scanner_start(bool modem_sleep)
+{
+    (void)modem_sleep;
     nm_ble_buffer_init();
     nm_ble_buffer_set_available(false);
     return false;
+}
+void nm_ble_scanner_stop(void)
+{
 }
 #endif

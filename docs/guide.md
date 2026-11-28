@@ -569,6 +569,47 @@ remaining at one request per minute. Disconnect callbacks do not reconnect.
 A successful connection resets the backoff. An SDK attempt may still be in
 progress when a retry is due; that request does not force a new scan.
 
+For a power-saving node, set root-level `"ParasiteMode": true` in its
+private appsettings configuration. Use `false` or omit the setting for normal
+mode. The device reads the provisioned setting from NVS at boot.
+A parasite-mode node with an enabled network monitor tries Wi-Fi immediately.
+A failed attempt or a dropped connection switches the Wi-Fi radio off and
+starts a wait of one completed monitoring cycle. Failed retries double the wait
+up to `"ParasiteWiFiMaxCycles"` (default 64, valid range 1–1024). The device
+continues retrying at the limit. An attempt waits up to 20 seconds for an IP
+address. Getting an IP address resets the backoff. DNS, ICMP and HTTP count
+as network monitors alongside TCP. Network-dependent probes are skipped while
+Wi-Fi has no IP address, and their configuration is retained.
+
+Without an enabled network monitor, a parasite node checks in immediately and
+then once per hour. It tries Wi-Fi once per check-in and gives MQTT up to
+two minutes from the start of the check-in to receive new assignments and
+send backlog. A dropped connection ends the check-in early. The node retains
+unacknowledged readings and checks in even with an empty backlog. Remote
+assignments can take until the next check-in, and commands sent while the
+node is offline may need to be retried. Enabling a network monitor returns the
+node to cycle-based retry and keeps an active Wi-Fi connection.
+
+Parasite mode starts Bluetooth scanning only while enabled BLE monitors need
+it. BLE collection and storage continue while Wi-Fi is off. Radio changes
+run between monitoring cycles, after probe workers finish.
+Wi-Fi setup, enrollment, and pending OTA health verification use normal
+retries while monitoring is paused.
+A cycle that runs while storage is full still counts toward retry timing.
+
+Set root-level `"WiFiMaxTxPowerDbm": 2` in private appsettings to use the
+ESP32-S3 driver's lowest transmit power limit. This optional setting accepts
+integers from 2 through 20 dBm. ESP-IDF rounds requests down to a supported
+level. Parasite mode applies the limit whenever the radio starts, before connecting.
+Omit the setting to use the driver default. Provision the setting into NVS
+and reboot to apply it.
+
+Both modes start sending stored readings when MQTT subscriptions are active.
+The device refills its bounded RAM delivery window as backend acknowledgements
+free pages, with a delivery check between monitoring cycles. See
+[offline storage](offline-storage.md) for the
+delivery contract.
+
 While Wi-Fi is available, NTP attempts have a 15-second response window and a
 60-second retry delay after completion/failure. The task stops the SDK time
 service between attempts, avoiding independent background retransmissions.
@@ -604,8 +645,15 @@ physical startup/delivery evidence and fault-injection limits.
 
 The plain YD-ESP32-S3 board's WS2812 RGB LED uses GPIO48 (the separate Hal9000
 display board uses GPIO40). This is independent of the fixed power LED.
+Parasite mode enables dynamic CPU frequency scaling up to 240 MHz with
+automatic light sleep off. When scanning, the Bluetooth controller uses modem
+sleep between radio events. The passive scan listens for 50 ms every 100 ms
+in both modes.
+
 `status_led.c` uses Hal9000's 10 MHz RMT/GRB waveform and single hardware-owner
-task pattern. Colours flash for 160 ms once per second while waiting:
+task pattern. Once the device loads parasite mode from NVS, it limits the
+status LED to 2/255 per channel. Normal mode uses up to 8/255.
+Colours flash for 160 ms once per second while waiting, except where noted:
 
 | Colour | Meaning |
 | --- | --- |
@@ -615,20 +663,21 @@ task pattern. Colours flash for 160 ms once per second while waiting:
 | Purple | Device enrollment |
 | White | State/backing-store and processor initialization |
 | Amber | Processor running, Wi-Fi or backend MQTT disconnected; readings continue into backing storage |
+| Tiny blue blink every 10 seconds | Parasite mode is deliberately waiting for its next hourly Wi-Fi check-in |
 | Red | Startup failed; serial log identifies the failing stage |
 | Fast cyan | Collection/sending paused for timestamp correction or its storage retry |
 | Brief green | A valid monitor host probe has started, regardless of its eventual result |
 | Brief blue | Monitoring-data batch accepted for publication, not a backend acknowledgement |
 | Off between activity flashes | Normal running with Wi-Fi, time and MQTT available |
 
-Each probe requests a 40 ms green pulse without blocking. Requests inside one
-indicator interval coalesce; concurrent hosts may therefore share a flash.
+Each probe requests a 40 ms green pulse without blocking. Requests during
+the pulse and the following 40 ms gap share the existing flash.
 Accepted monitoring-data batches request a 120 ms blue pulse (multiple batches
 may share a pulse). Blue takes priority over green and is suppressed while
 disconnected so the amber outage indication remains visible. Green probe pulses
 can also appear while waiting for time.
-The LED task alone waits for RMT, at priority 1 with a 3 KiB stack. Producers use
-internal atomic flags; no monitor data, queues or allocations cross this boundary.
+The LED task alone waits for RMT, at priority 1 with a 3 KiB stack. In
+parasite mode it wakes when an atomic status flag changes or a flash is due.
 Optional LED failure logs a warning and leaves monitoring running. For a different
 board, override `NM_STATUS_LED_GPIO` at compile time (`-1` disables the indicator);
 ensure the chosen pin does not overlap SD or other peripherals. Very short boot

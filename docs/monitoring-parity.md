@@ -207,6 +207,13 @@ bash tests/dotnet/generate.sh --check
   snapshots are never committed back over newly acknowledged live state.
   This reduces queue starvation, but is not an unlimited/durable MQTT inbox.
   Burst overflow and hardware-network failure injection still need testing.
+- Both Wi-Fi modes refill the storage-backed delivery window between cycles
+  as application acknowledgements retire head pages in RAM. The regular cycle
+  snapshot commits progress and protects the previous durable root on failure.
+  Parasite mode is an optional ESP32 adaptation. Offline network probes are
+  skipped after strategy evaluation. BLE probes and scheduler history continue
+  across the cycle-counted Wi-Fi backoff or between hourly check-ins. Nodes
+  without an enabled network monitor use hourly Wi-Fi check-ins in parasite mode.
 - Endpoint probes may run concurrently through a bounded injected executor
   (`nm_probe_pool.*`). The processor task remains the single writer of the
   model: it evaluates scheduling, dispatches probe jobs, and commits each

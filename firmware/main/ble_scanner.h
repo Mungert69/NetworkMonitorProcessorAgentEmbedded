@@ -24,7 +24,8 @@ typedef struct {
     uint8_t key_check;
 } nm_ble_filter;
 
-/* Starts NimBLE once and keeps one passive scan active for all BLE monitors. */
-bool nm_ble_scanner_start(void);
+/* Called by the processor owner outside an active probe cycle. */
+bool nm_ble_scanner_start(bool modem_sleep);
+void nm_ble_scanner_stop(void);
 
 #endif

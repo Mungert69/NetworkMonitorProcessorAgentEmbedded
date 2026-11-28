@@ -23,6 +23,8 @@ typedef struct {
     QueueHandle_t queue;
     nm_esp_state *state;
     atomic_bool connected;
+    atomic_bool delivery_ready;
+    atomic_uint delivery_session;
     atomic_bool updating;
     atomic_bool firmware_status_sent;
     atomic_uint mqtt_queue_high_water;

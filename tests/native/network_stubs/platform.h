@@ -12,6 +12,7 @@ typedef unsigned EventBits_t;
 typedef unsigned *EventGroupHandle_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_WIFI_NOT_STARTED -2
 #define BIT0 1u
 #define pdFALSE 0
 #define pdMS_TO_TICKS(ms) (ms)
@@ -55,6 +56,8 @@ int esp_event_handler_register(esp_event_base_t, int,
 int esp_wifi_set_mode(int);
 int esp_wifi_set_config(int, const wifi_config_t *);
 int esp_wifi_start(void);
+int esp_wifi_set_max_tx_power(int8_t power);
+int esp_wifi_stop(void);
 int esp_wifi_connect(void);
 unsigned xEventGroupClearBits(EventGroupHandle_t, unsigned);
 unsigned xEventGroupSetBits(EventGroupHandle_t, unsigned);

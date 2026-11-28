@@ -22,11 +22,19 @@ configuration validation range is unchanged. The template value 500 selects
 seven pages; sparse pages may contain fewer than 64 readings.
 
 The batcher sends only readings in the retained delivery window. Newly produced
-readings are stored at cycle completion and become eligible for publication on
-the next cycle. This adds one poll interval to individual-reading delivery;
-current parent statistics and status alerts are still published in the current
-cycle. The ordering keeps every published pending reading resident until its
+readings are stored at cycle completion and become eligible for publication
+after the cycle commit. Current parent statistics and status alerts are still
+published in the current cycle. The ordering keeps every published pending reading resident until its
 backend acknowledgement, including acknowledgements arriving after a save.
+
+When MQTT command subscriptions are active, both Wi-Fi modes also check for
+delivery between monitoring cycles, at most once per second. Whole pages
+acknowledged at the head free slots for later committed pages. Follow-up batches
+send readings from newly loaded pages with their parents. Cycle publications
+and new broker sessions retry the retained unacknowledged window. This
+keeps the same RAM window and wire-size limits. Advancing the cursor between
+cycles is a RAM operation. Only a successful cycle snapshot makes that progress
+durable and permits reclaiming the retired pages.
 
 Backend `removePingInfos` acknowledgements immediately remove matching readings
 from that window in RAM, with the resulting masks committed at cycle completion.

@@ -30,6 +30,7 @@ void nm_processor_mqtt_event(void *arg, esp_event_base_t base, int32_t id, void 
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED:
         nm_status_led_mqtt(true);
+        agent->delivery_ready = false;
         agent->connected = true;
         agent->firmware_status_sent = false;
         agent->subscriptions = 0;
@@ -48,11 +49,14 @@ void nm_processor_mqtt_event(void *arg, esp_event_base_t base, int32_t id, void 
             ESP_LOGI(TAG, "MQTT command subscriptions active");
             nm_processor_publish_ready(agent, true);
             nm_processor_publish_firmware_status(agent);
+            atomic_fetch_add(&agent->delivery_session, 1);
+            agent->delivery_ready = true;
             puts("ESP32_S3_MQTT_READY");
         }
         break;
     case MQTT_EVENT_DISCONNECTED:
         nm_status_led_mqtt(false);
+        agent->delivery_ready = false;
         agent->connected = false;
         agent->subscriptions = 0;
         ESP_LOGW(TAG, "MQTT disconnected");

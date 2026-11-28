@@ -6,6 +6,7 @@
 #include "freertos/task.h"
 #include "nm_probe_pool.h"
 #include "ble_buffer.h"
+#include "ble_scanner.h"
 #include "processor_internal.h"
 #include "processor_mqtt_buffer.h"
 #include "ping_storage.h"
@@ -54,6 +55,8 @@ void nm_esp_processor_run(const nm_esp_config *config)
     if (!agent)
         return;
     atomic_init(&agent->connected, false);
+    atomic_init(&agent->delivery_ready, false);
+    atomic_init(&agent->delivery_session, 0);
     atomic_init(&agent->updating, false);
     atomic_init(&agent->firmware_status_sent, false);
     atomic_init(&agent->mqtt_queue_high_water, 0);
@@ -135,6 +138,9 @@ void nm_esp_processor_run(const nm_esp_config *config)
     TickType_t next_poll = xTaskGetTickCount() + pdMS_TO_TICKS(agent->poll_seconds * 1000);
     TickType_t next_health = xTaskGetTickCount() + pdMS_TO_TICKS(10000);
     bool mqtt_started = false;
+    unsigned delivery_session = 0;
+    TickType_t next_delivery = xTaskGetTickCount();
+    bool parasite_active = false;
     for (;;) {
         if (!nm_esp_state_time_step(agent->state)) {
             ESP_LOGW(TAG, "Timestamp correction failed; collection/sending paused, retry in 1 s");
@@ -143,6 +149,16 @@ void nm_esp_processor_run(const nm_esp_config *config)
         bool time_paused = nm_esp_state_time_paused(agent->state);
         if (time_paused)
             vTaskDelay(pdMS_TO_TICKS(10));
+        if (mqtt_started && parasite_active && !nm_network_has_ip()) {
+            if (esp_mqtt_client_stop(agent->client) == ESP_OK) {
+                mqtt_started = false;
+                agent->delivery_ready = false;
+                agent->connected = false;
+                nm_status_led_mqtt(false);
+            } else {
+                ESP_LOGW(TAG, "MQTT stop failed; will retry");
+            }
+        }
         if (!mqtt_started && nm_network_ready()) {
             if (esp_mqtt_client_start(agent->client) == ESP_OK)
                 mqtt_started = true;
@@ -162,6 +178,27 @@ void nm_esp_processor_run(const nm_esp_config *config)
         nm_processor_cmd_poll(agent);
         TickType_t now = xTaskGetTickCount();
         bool pending = nm_esp_ota_pending();
+        if (config->parasite_wifi_max_cycles) {
+            bool ble, wifi;
+            nm_esp_state_radio_demand(agent->state, &ble, &wifi);
+            nm_network_hourly(!wifi && !pending && !agent->updating);
+            if (!parasite_active && !pending) {
+                nm_network_monitoring_started(config->parasite_wifi_max_cycles);
+                parasite_active = true;
+            }
+            /* This loop runs between probe cycles, after workers have drained. */
+            if (ble)
+                nm_ble_scanner_start(true);
+            else
+                nm_ble_scanner_stop();
+        }
+        if (agent->delivery_ready) {
+            unsigned session = atomic_load(&agent->delivery_session);
+            if (session != delivery_session) {
+                nm_esp_state_delivery_restart(agent->state);
+                delivery_session = session;
+            }
+        }
         if ((pending || !agent->firmware_status_sent) && agent->connected && !agent->updating &&
             (int32_t)(now - next_health) >= 0) {
             nm_processor_publish_firmware_status(agent);
@@ -209,6 +246,12 @@ void nm_esp_processor_run(const nm_esp_config *config)
             if (agent->connected && !agent->updating)
                 nm_processor_publish_ready(agent, true);
             next_poll = xTaskGetTickCount() + pdMS_TO_TICKS(agent->poll_seconds * 1000);
+        }
+        if (!agent->updating && !pending && agent->delivery_ready &&
+            (int32_t)(xTaskGetTickCount() - next_delivery) >= 0) {
+            if (!nm_esp_state_deliver(agent->state, config, agent->client))
+                ESP_LOGW(TAG, "backlog delivery deferred; will retry");
+            next_delivery = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
         }
     }
 fail:
