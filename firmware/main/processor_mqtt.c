@@ -47,7 +47,6 @@ void nm_processor_mqtt_event(void *arg, esp_event_base_t base, int32_t id, void 
     case MQTT_EVENT_SUBSCRIBED:
         if (++agent->subscriptions == sizeof(operations) / sizeof(operations[0])) {
             ESP_LOGI(TAG, "MQTT command subscriptions active");
-            nm_processor_publish_subscription_ready(agent);
             nm_processor_publish_firmware_status(agent);
             atomic_fetch_add(&agent->delivery_session, 1);
             agent->delivery_ready = true;

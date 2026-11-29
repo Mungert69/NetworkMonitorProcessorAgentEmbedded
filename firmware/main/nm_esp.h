@@ -131,6 +131,8 @@ void nm_esp_state_set_probe_executor(nm_esp_state *state, nm_probe_executor *exe
 size_t nm_esp_state_monitor_count(const nm_esp_state *state);
 /* Processor-task read only; includes readings awaiting application acknowledgement. */
 size_t nm_esp_state_pending_ping_count(const nm_esp_state *state);
+/* Owner task only. The returned UTC date is borrowed until the state is mutated. */
+const char *nm_esp_state_oldest_date_started(const nm_esp_state *state);
 /* Processor task only. Reports enabled, supported monitor types. */
 void nm_esp_state_radio_demand(const nm_esp_state *state, bool *ble, bool *wifi);
 bool nm_esp_state_init(nm_esp_state *state, const nm_esp_config *config, yyjson_mut_val *data);

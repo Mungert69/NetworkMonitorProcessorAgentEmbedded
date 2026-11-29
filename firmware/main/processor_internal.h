@@ -31,7 +31,7 @@ typedef struct {
     atomic_uint mqtt_queue_drops;
     atomic_uint mqtt_allocation_failures;
     unsigned subscriptions;
-    bool startup_ready_seen; /* MQTT callback owns readiness request markers. */
+    bool startup_ready_seen; /* Processor task owns readiness request markers. */
     unsigned last_refresh_check_in;
     unsigned poll_seconds;
     TickType_t last_resource_tick;
@@ -46,7 +46,7 @@ static inline const char *string_field(yyjson_mut_val *object, const char *name)
 }
 
 bool nm_processor_publish_ready(processor *agent, bool ready);
-bool nm_processor_publish_subscription_ready(processor *agent);
+bool nm_processor_publish_subscription_ready(processor *agent, const char *oldest_date_started);
 bool nm_processor_publish_firmware_status(processor *agent);
 void nm_processor_dispatch(processor *agent, const command *message);
 void nm_processor_mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *event_data);

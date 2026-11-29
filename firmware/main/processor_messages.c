@@ -2,7 +2,8 @@
 #include "network.h"
 #include "processor_internal.h"
 
-static bool publish_ready(processor *agent, bool ready, bool request_host_config)
+static bool publish_ready(processor *agent, bool ready, bool request_host_config,
+                          const char *oldest_date_started)
 {
     yyjson_mut_doc *doc = nm_json_new();
     yyjson_mut_val *data = yyjson_mut_obj(doc);
@@ -17,7 +18,9 @@ static bool publish_ready(processor *agent, bool ready, bool request_host_config
         yyjson_mut_obj_add_bool(doc, data, "IsProcessorReady", ready) &&
         yyjson_mut_obj_add_uint(doc, data, "RabbitTopologyVersion", 2) &&
         yyjson_mut_obj_add_bool(doc, data, "IsQuantumCapable", agent->config->is_quantum_capable) &&
-        (!request_host_config || yyjson_mut_obj_add_bool(doc, data, "RequestHostConfig", true));
+        (!request_host_config || yyjson_mut_obj_add_bool(doc, data, "RequestHostConfig", true)) &&
+        (!request_host_config || !oldest_date_started ||
+         yyjson_mut_obj_add_strcpy(doc, data, "OldestDateStartedUtc", oldest_date_started));
     bool ok = built && agent->connected &&
               nm_esp_publish_event(agent->config, agent->client, "processor/out/ready", data,
                                    NM_MESSAGE_JSON, "CProcessorReadyObj");
@@ -27,17 +30,17 @@ static bool publish_ready(processor *agent, bool ready, bool request_host_config
 
 bool nm_processor_publish_ready(processor *agent, bool ready)
 {
-    return publish_ready(agent, ready, false);
+    return publish_ready(agent, ready, false, NULL);
 }
 
-bool nm_processor_publish_subscription_ready(processor *agent)
+bool nm_processor_publish_subscription_ready(processor *agent, const char *oldest_date_started)
 {
     unsigned check_in = nm_network_active_check_in();
     bool request = !agent->startup_ready_seen ||
                    (check_in && check_in != agent->last_refresh_check_in);
     /* Startup is the first subscription-ready event, even if publishing fails. */
     agent->startup_ready_seen = true;
-    bool ok = publish_ready(agent, true, request);
+    bool ok = publish_ready(agent, true, request, oldest_date_started);
     if (ok && request && check_in)
         agent->last_refresh_check_in = check_in;
     return ok;

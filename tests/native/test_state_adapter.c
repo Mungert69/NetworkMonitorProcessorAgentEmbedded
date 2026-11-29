@@ -1315,6 +1315,25 @@ static void test_reboot_between_cycles(void)
     yyjson_mut_doc_free(ack);
 }
 
+static void test_oldest_date_started(void)
+{
+    reset();
+    nm_esp_state *s = initialized(one_disabled);
+    CHECK(!nm_esp_state_oldest_date_started(s));
+    yyjson_mut_doc *updates = parse(
+        "[{\"ID\":8,\"IsSwapping\":true,\"MonitorPingInfo\":{\"MonitorIPID\":8,\"PacketsSent\":1,"
+        "\"DateStarted\":\"2026-11-29T06:00:00.1000000Z\"}},"
+        "{\"ID\":9,\"IsSwapping\":true,\"MonitorPingInfo\":{\"MonitorIPID\":9,\"PacketsSent\":1,"
+        "\"DateStarted\":\"2026-11-29T06:00:00Z\"}},"
+        "{\"ID\":10,\"IsSwapping\":true,\"MonitorPingInfo\":{\"MonitorIPID\":10,\"PacketsSent\":0,"
+        "\"DateStarted\":\"2026-11-29T05:59:59Z\"}}]");
+    CHECK(nm_esp_state_updates(s, &config, ROOT(updates), false));
+    const char *oldest = nm_esp_state_oldest_date_started(s);
+    CHECK(oldest && !strcmp(oldest, "2026-11-29T06:00:00Z"));
+    yyjson_mut_doc_free(updates);
+    nm_esp_state_free(s);
+}
+
 static void test_registration_handoff_snapshot(void)
 {
     reset();
@@ -1798,6 +1817,7 @@ int main(int argc, char **argv)
                  {"measurement_samples", test_measurement_samples},
                  {"base64", test_base64},
                  {"registration_handoff_snapshot", test_registration_handoff_snapshot},
+                 {"oldest_date_started", test_oldest_date_started},
                  {"commands_ram_only", test_commands_ram_only},
                  {"replace_all_hosts", test_replace_all_hosts},
                  {"reboot_between_cycles", test_reboot_between_cycles},

@@ -49,6 +49,7 @@ yyjson_mut_doc *nm_command_verify_mldsa_event(const char *message, size_t length
     return result;
 }
 static unsigned check_in, requests;
+static const char *expected_oldest_date;
 unsigned nm_network_active_check_in(void)
 {
     return check_in;
@@ -71,6 +72,11 @@ bool nm_esp_publish_event(const nm_esp_config *config, esp_mqtt_client_handle_t 
         assert(!strcmp(type, "CProcessorReadyObj"));
         ++ready;
         yyjson_mut_val *flag = yyjson_mut_obj_get(data, "RequestHostConfig");
+        const char *oldest_date = string_field(data, "OldestDateStartedUtc");
+        if (expected_oldest_date && flag)
+            assert(oldest_date && !strcmp(oldest_date, expected_oldest_date));
+        else
+            assert(!oldest_date);
         if (flag) {
             assert(yyjson_mut_is_true(flag));
             assert(yyjson_mut_is_true(yyjson_mut_obj_get(data, "IsProcessorReady")));
@@ -86,20 +92,22 @@ static void test_subscription_ready(const nm_esp_config *config)
 {
     processor agent = {.config = config, .connected = true};
     assert(nm_processor_publish_ready(&agent, true) && requests == 0);
-    assert(nm_processor_publish_subscription_ready(&agent) && requests == 1);
-    assert(nm_processor_publish_subscription_ready(&agent) && requests == 1);
+    assert(nm_processor_publish_subscription_ready(&agent, expected_oldest_date) && requests == 1);
+    assert(nm_processor_publish_subscription_ready(&agent, expected_oldest_date) && requests == 1);
     check_in = 1;
+    expected_oldest_date = "2026-11-29T00:00:00Z";
     assert(nm_processor_publish_ready(&agent, false) && requests == 1);
-    assert(nm_processor_publish_subscription_ready(&agent) && requests == 2);
-    assert(nm_processor_publish_subscription_ready(&agent) && requests == 2);
+    assert(nm_processor_publish_subscription_ready(&agent, expected_oldest_date) && requests == 2);
+    assert(nm_processor_publish_subscription_ready(&agent, expected_oldest_date) && requests == 2);
     check_in = 0; /* A connection outside a check-in carries ordinary readiness. */
-    assert(nm_processor_publish_subscription_ready(&agent) && requests == 2);
+    assert(nm_processor_publish_subscription_ready(&agent, expected_oldest_date) && requests == 2);
     check_in = 2;
-    assert(nm_processor_publish_subscription_ready(&agent) && requests == 3);
+    assert(nm_processor_publish_subscription_ready(&agent, expected_oldest_date) && requests == 3);
 
+    expected_oldest_date = NULL;
     processor boot_in_check_in = {.config = config, .connected = true};
-    assert(nm_processor_publish_subscription_ready(&boot_in_check_in) && requests == 4);
-    assert(nm_processor_publish_subscription_ready(&boot_in_check_in) && requests == 4);
+    assert(nm_processor_publish_subscription_ready(&boot_in_check_in, NULL) && requests == 4);
+    assert(nm_processor_publish_subscription_ready(&boot_in_check_in, NULL) && requests == 4);
 }
 static bool called(const char *operation, yyjson_mut_val *data)
 {

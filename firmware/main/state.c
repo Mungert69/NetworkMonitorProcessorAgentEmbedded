@@ -222,6 +222,27 @@ size_t nm_esp_state_pending_ping_count(const nm_esp_state *s)
                                    : s->core.pings.count)
              : 0;
 }
+const char *nm_esp_state_oldest_date_started(const nm_esp_state *s)
+{
+    const char *oldest = NULL;
+    size_t oldest_length = 0;
+    for (size_t i = 0; i < s->core.infos.count; ++i) {
+        const nm_monitor_record *info = (const nm_monitor_record *)s->core.infos.items[i];
+        const char *date = info->DateStarted;
+        if (info->PacketsSent <= 0 || !date || !*date)
+            continue;
+        /* UTC ISO timestamps sort by their digits. Exclude Z so a whole
+         * second sorts before the same second with a fractional part. */
+        size_t length = strcspn(date, "Z");
+        size_t common = length < oldest_length ? length : oldest_length;
+        int order = oldest ? strncmp(date, oldest, common) : 0;
+        if (!oldest || order < 0 || (order == 0 && length < oldest_length)) {
+            oldest = date;
+            oldest_length = length;
+        }
+    }
+    return oldest;
+}
 static bool is_ble_endpoint(const char *type)
 {
     return type && (!strcmp(type, "blebroadcast") || !strcmp(type, "blebroadcastlisten"));

@@ -195,6 +195,8 @@ void nm_esp_processor_run(const nm_esp_config *config)
         if (agent->delivery_ready) {
             unsigned session = atomic_load(&agent->delivery_session);
             if (session != delivery_session) {
+                const char *oldest_date = nm_esp_state_oldest_date_started(agent->state);
+                nm_processor_publish_subscription_ready(agent, oldest_date);
                 nm_esp_state_delivery_restart(agent->state);
                 delivery_session = session;
             }
