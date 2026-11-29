@@ -28,6 +28,8 @@ static bool recording_started; /* Written before task/callback creation. */
 static atomic_uint sync_generation;
 static atomic_uint cycle_count, parasite_limit, disconnects;
 static atomic_bool awaiting_monitor_policy, hourly_requested;
+static atomic_uint active_check_in;
+static unsigned check_in_sequence; /* Network-task owned. Zero is reserved for idle. */
 static bool hourly_running, hourly_window;
 static int64_t hourly_due, hourly_deadline;
 static unsigned retry_cycle, cycle_delay, attempt_disconnects;
@@ -63,6 +65,10 @@ void nm_network_monitoring_started(unsigned parasite_max_cycles)
 void nm_network_hourly(bool enabled)
 {
     atomic_store(&hourly_requested, enabled);
+}
+unsigned nm_network_active_check_in(void)
+{
+    return atomic_load(&hourly_requested) ? atomic_load(&active_check_in) : 0;
 }
 bool nm_network_ready(void)
 {
@@ -200,6 +206,9 @@ static void hourly_step(int64_t now)
         hourly_due = now + INT64_C(3600000000);
         hourly_deadline = now + INT64_C(120000000);
         hourly_window = true;
+        if (++check_in_sequence == 0)
+            ++check_in_sequence;
+        atomic_store(&active_check_in, check_in_sequence);
         ESP_LOGI(TAG, "Hourly Wi-Fi check-in started");
         if (nm_network_has_ip())
             return;
@@ -215,6 +224,7 @@ static void hourly_step(int64_t now)
             return;
     }
     hourly_window = false;
+    atomic_store(&active_check_in, 0);
     if (stop_wifi_radio())
         nm_status_led_hourly_wait(true);
     ESP_LOGI(TAG, "Hourly Wi-Fi check-in ended");
@@ -255,6 +265,7 @@ static void network_step(int64_t now)
     if (hourly != hourly_running) {
         hourly_running = hourly;
         hourly_window = false;
+        atomic_store(&active_check_in, 0);
         hourly_due = now;
         if (!hourly) {
             nm_status_led_hourly_wait(false);

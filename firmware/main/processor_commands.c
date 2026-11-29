@@ -74,8 +74,11 @@ void nm_processor_dispatch(processor *agent, const command *message)
             accepted = nm_processor_publish_ready(agent, true);
     } else if (yyjson_mut_is_obj(data) && key_matches(agent, data) &&
                !strcmp(operation, "processorQueueDic")) {
-        accepted = nm_esp_state_updates(agent->state, agent->config,
-                                        yyjson_mut_obj_get(data, "MonitorIPs"));
+        yyjson_mut_val *replace = yyjson_mut_obj_get(data, "ReplaceAllHosts");
+        if (!replace || yyjson_mut_is_bool(replace))
+            accepted = nm_esp_state_updates(agent->state, agent->config,
+                                            yyjson_mut_obj_get(data, "MonitorIPs"),
+                                            yyjson_mut_is_true(replace));
     } else if (yyjson_mut_is_arr(data) && (!strcmp(operation, "processorAlertFlag") ||
                                            !strcmp(operation, "processorAlertSent") ||
                                            !strcmp(operation, "processorResetAlerts"))) {

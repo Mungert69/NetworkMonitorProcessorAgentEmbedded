@@ -169,6 +169,8 @@ static void reset(void)
     atomic_store(&awaiting_monitor_policy, false);
     nm_network_hourly(false);
     hourly_running = hourly_window = false;
+    atomic_store(&active_check_in, 0);
+    check_in_sequence = 0;
     hourly_due = hourly_deadline = 0;
     atomic_store(&disconnects, 0);
     retry_cycle = cycle_delay = attempt_disconnects = 0;
@@ -281,9 +283,12 @@ static void hourly_retries(nm_esp_config c)
     nm_network_monitoring_started(c.parasite_wifi_max_cycles);
     step(0);
     assert(connects == 1 && wifi_starts == 1);
+    unsigned first = nm_network_active_check_in();
+    assert(first);
     assert(!led_hourly_wait);
     step(20);
     assert(wifi_stops == 1 && !hourly_window);
+    assert(!nm_network_active_check_in());
     assert(led_hourly_wait);
     for (unsigned i = 0; i < 64; ++i)
         nm_network_cycle_complete();
@@ -291,12 +296,16 @@ static void hourly_retries(nm_esp_config c)
     assert(connects == 1);
     step(3600);
     assert(connects == 2);
+    unsigned second = nm_network_active_check_in();
+    assert(second && second != first);
     assert(!led_hourly_wait);
     wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
     step(3719);
     assert(nm_network_has_ip());
+    assert(nm_network_active_check_in() == second);
     step(3720);
     assert(wifi_stops == 2 && !nm_network_has_ip());
+    assert(!nm_network_active_check_in());
     assert(led_hourly_wait);
     step(7200);
     assert(connects == 3);
@@ -315,6 +324,7 @@ static void hourly_retries(nm_esp_config c)
     nm_network_hourly(false);
     step(7204);
     assert(connects == 4 && nm_network_has_ip());
+    assert(!nm_network_active_check_in());
 }
 
 int main(void)

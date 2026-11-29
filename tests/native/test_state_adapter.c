@@ -660,7 +660,7 @@ static void test_zero_monitors_retry(void)
     broker.fail_data = true;
     CHECK(!cycle(s));
     yyjson_mut_doc *updates = parse("[{\"ID\":7,\"Delete\":true}]");
-    CHECK(nm_esp_state_updates(s, &config, ROOT(updates)));
+    CHECK(nm_esp_state_updates(s, &config, ROOT(updates), false));
     yyjson_mut_doc_free(updates);
     CHECK(nm_esp_state_monitor_count(s) == 0);
     clear_messages();
@@ -791,7 +791,7 @@ static bool yield_commands(void *opaque)
         yyjson_mut_doc *updates =
             parse("[{\"ID\":8,\"Delete\":true},{\"ID\":9,\"Address\":\"changed.test\","
                   "\"EndPointType\":\"http\",\"Enabled\":true,\"Timeout\":1234}]");
-        CHECK(nm_esp_state_updates(ctx->state, &config, ROOT(updates)));
+        CHECK(nm_esp_state_updates(ctx->state, &config, ROOT(updates), false));
         yyjson_mut_doc_free(updates);
     }
     return true;
@@ -1210,7 +1210,7 @@ static void test_commands_ram_only(void)
     yyjson_mut_doc_free(request);
     request = parse(
         "[{\"ID\":7,\"Address\":\"changed.test\",\"EndPointType\":\"http\",\"Enabled\":false}]");
-    CHECK(nm_esp_state_updates(s, &config, ROOT(request)));
+    CHECK(nm_esp_state_updates(s, &config, ROOT(request), false));
     yyjson_mut_doc_free(request);
     request = parse("[7]");
     CHECK(nm_esp_state_alert(s, &config, &broker, "processorResetAlerts", ROOT(request)));
@@ -1232,6 +1232,51 @@ static void test_commands_ram_only(void)
     clear_messages();
     CHECK(cycle(s) && save_calls == 2); /* unchanged cycles still save once */
     nm_esp_state_free(s);
+}
+
+static void test_replace_all_hosts(void)
+{
+    reset();
+    nm_esp_state *s = seed_pings(1, HIGH_ID);
+    unsigned saves = save_calls;
+    uint64_t sequence = number(data(), "PiIDKey");
+    yyjson_mut_doc *original = clone_serialized(info());
+    yyjson_mut_doc *empty = parse("[]");
+    CHECK(nm_esp_state_updates(s, &config, ROOT(empty), false));
+    CHECK(nm_esp_state_monitor_count(s) == 1);
+    CHECK(!nm_esp_state_updates(s, &config, NULL, true));
+    const char *invalid[] = {"null", "[{\"ID\":7},{\"ID\":7}]", "[{\"ID\":8,\"DeleteAll\":true}]",
+                             "[{\"ID\":8,\"Enabled\":\"invalid\"}]"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        yyjson_mut_doc *bad = parse(invalid[i]);
+        CHECK(!nm_esp_state_updates(s, &config, ROOT(bad), true));
+        CHECK(nm_esp_state_monitor_count(s) == 1 && nm_esp_state_pending_ping_count(s) == 1);
+        yyjson_mut_doc_free(bad);
+    }
+    yyjson_mut_doc *refresh = parse(
+        "[{\"ID\":7,\"Address\":\"refresh.test\",\"EndPointType\":\"http\",\"Enabled\":false},"
+        "{\"ID\":8,\"Address\":\"new.test\",\"EndPointType\":\"http\",\"Enabled\":false}]");
+    CHECK(nm_esp_state_updates(s, &config, ROOT(refresh), true));
+    yyjson_mut_doc *later = parse(
+        "[{\"ID\":7,\"Address\":\"later.test\",\"EndPointType\":\"http\",\"Enabled\":false}]");
+    CHECK(nm_esp_state_updates(s, &config, ROOT(later), false));
+    CHECK(nm_esp_state_monitor_count(s) == 2 && save_calls == saves);
+    CHECK(cycle(s) && save_calls == saves + 1);
+    yyjson_mut_val *retained = info_by_id(7);
+    CHECK(retained && yyjson_mut_equals_str(GET(retained, "Address"), "later.test"));
+    equal(GET(retained, "DateStarted"), GET(ROOT(original), "DateStarted"));
+    CHECK(nm_esp_state_updates(s, &config, ROOT(empty), true));
+    CHECK(nm_esp_state_monitor_count(s) == 0 && nm_esp_state_pending_ping_count(s) == 1);
+    clear_messages();
+    CHECK(cycle(s) && save_calls == saves + 2);
+    CHECK(SIZE(GET(data(), "RemoveMonitorPingInfoIDs")) == 2);
+    CHECK(number(AT(GET(data(), "PingInfos"), 0), "ID") == HIGH_ID);
+    CHECK(number(data(), "PiIDKey") == sequence);
+    nm_esp_state_free(s);
+    yyjson_mut_doc_free(original);
+    yyjson_mut_doc_free(empty);
+    yyjson_mut_doc_free(refresh);
+    yyjson_mut_doc_free(later);
 }
 
 static void test_reboot_between_cycles(void)
@@ -1260,7 +1305,7 @@ static void test_reboot_between_cycles(void)
     yyjson_mut_doc *updates = parse(
         "[{\"ID\":8,\"Address\":\"unsaved.test\",\"EndPointType\":\"http\",\"Enabled\":false}]");
     saves = save_calls;
-    CHECK(nm_esp_state_updates(s, &config, ROOT(updates)));
+    CHECK(nm_esp_state_updates(s, &config, ROOT(updates), false));
     CHECK(nm_esp_state_monitor_count(s) == 2 && save_calls == saves);
     nm_esp_state_free(s);
     s = nm_esp_state_new(&config);
@@ -1754,6 +1799,7 @@ int main(int argc, char **argv)
                  {"base64", test_base64},
                  {"registration_handoff_snapshot", test_registration_handoff_snapshot},
                  {"commands_ram_only", test_commands_ram_only},
+                 {"replace_all_hosts", test_replace_all_hosts},
                  {"reboot_between_cycles", test_reboot_between_cycles},
                  {"message_publication", test_message_publication},
                  {"storage_clones", test_storage_clones},

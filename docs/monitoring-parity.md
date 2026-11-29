@@ -152,6 +152,17 @@ bash tests/dotnet/generate.sh --check
 - Preserve complete monitor objects, including unknown/extended metadata and
   supplied swap-in statistics. Disabled monitors retain their aggregate info.
 - Persist removals/swaps until their backend return-data acknowledgement.
+- A signed `processorQueueDic` with `ReplaceAllHosts: true` treats
+  `MonitorIPs` as the complete configured-host list. An explicit empty list
+  removes all configured hosts. Omitted hosts follow ordinary removal and
+  reconciliation, while retained hosts keep their monitoring state. The
+  processor applies the full message as one RAM transaction at command
+  dispatch, then saves through the normal cycle commit.
+- On startup and during a scheduled parasite-mode Wi-Fi check-in, the existing
+  MQTT subscription-ready event can carry `RequestHostConfig: true`. Startup
+  and the first check-in share one request if they coincide. A successfully
+  published request is sent once per check-in. Data replies through the existing
+  signed host-update route.
 - Retain pending pings until exact `removePingInfos` IDs arrive. MQTT PUBACK does
   not mutate the pending array. An application acknowledgement that an entire
   removed dataset was deleted also retires its residual events, but only if its

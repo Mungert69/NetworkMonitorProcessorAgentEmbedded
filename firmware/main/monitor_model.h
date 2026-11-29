@@ -130,6 +130,8 @@ yyjson_mut_doc *nm_model_encode(const nm_model *model);
 bool nm_model_clone(nm_model *out, const nm_model *source);
 void nm_model_close(nm_model *model);
 bool nm_model_updates(nm_model *, yyjson_mut_val *, const char *, const char *);
+/* Mutates a candidate only. Hosts and strings are borrowed for the call. */
+bool nm_model_replace_hosts(nm_model *, yyjson_mut_val *, const char *, const char *);
 bool nm_model_init(nm_model *, yyjson_mut_val *, const char *, const char *);
 bool nm_model_ack(nm_model *, yyjson_mut_val *);
 bool nm_model_alert(nm_model *, const char *, yyjson_mut_val *, const char *);

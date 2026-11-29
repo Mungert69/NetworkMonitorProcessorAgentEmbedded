@@ -7,6 +7,7 @@
 #include "monitor_record_internal.h"
 #include "monitor_schedule_typed.h"
 #include "nm_json.h"
+#include "nm_memory.h"
 #include <limits.h>
 #include <float.h>
 #include <math.h>
@@ -228,6 +229,31 @@ bool nm_model_publication_date(nm_model *m, const char *when)
     m->changed = true;
     return true;
 }
+static bool delete_host(nm_model *m, int32_t id, bool swapping)
+{
+    size_t old = find_monitor(&m->hosts, id, true);
+    if (old != SIZE_MAX)
+        nm_records_remove(&m->hosts, old);
+    nm_monitor_record *info = nm_model_info(m, id);
+    if (info && !swapping && !has_removal(&m->removals, id)) {
+        nm_swap_record *r = (nm_swap_record *)nm_record_new(NM_SWAP);
+        TRY(r);
+        r->ID = id;
+        nm_record_mark(&r->base, NM_W_ID, false);
+        if (!nm_records_append(&m->removals, &r->base)) {
+            nm_record_release(&r->base);
+            return false;
+        }
+    }
+    if (info) {
+        info = edit_info(m, id);
+        TRY(info);
+        MSET(info, Enabled, false);
+    }
+    m->changed = true;
+    return true;
+}
+
 bool nm_model_updates(nm_model *m, yyjson_mut_val *updates, const char *app, const char *when)
 {
     TRY(yyjson_mut_is_arr(updates));
@@ -251,34 +277,15 @@ bool nm_model_updates(nm_model *m, yyjson_mut_val *updates, const char *app, con
             m->changed = true;
             continue;
         }
+        if (deleted) {
+            nm_record_release(&h->base);
+            TRY(delete_host(m, id, swapping));
+            continue;
+        }
         size_t old = find_monitor(&m->hosts, id, true);
         if (old != SIZE_MAX)
             nm_records_remove(&m->hosts, old);
         nm_monitor_record *info = nm_model_info(m, id);
-        if (deleted) {
-            if (info && !swapping && !has_removal(&m->removals, id)) {
-                nm_swap_record *r = (nm_swap_record *)nm_record_new(NM_SWAP);
-                if (!r) {
-                    nm_record_release(&h->base);
-                    return false;
-                }
-                r->ID = id;
-                nm_record_mark(&r->base, NM_W_ID, false);
-                if (!nm_records_append(&m->removals, &r->base)) {
-                    nm_record_release(&r->base);
-                    nm_record_release(&h->base);
-                    return false;
-                }
-            }
-            nm_record_release(&h->base);
-            if (info) {
-                info = edit_info(m, id);
-                TRY(info);
-                MSET(info, Enabled, false);
-            }
-            m->changed = true;
-            continue;
-        }
         if (!nm_records_append(&m->hosts, &h->base)) {
             nm_record_release(&h->base);
             return false;
@@ -319,6 +326,45 @@ bool nm_model_updates(nm_model *m, yyjson_mut_val *updates, const char *app, con
     prune(m);
     return m->hosts.count <= m->hosts.limit && m->infos.count <= m->infos.limit &&
            m->removals.count <= m->removals.limit && m->swaps.count <= m->swaps.limit;
+}
+
+static bool contains_host_id(const int32_t *ids, size_t count, int32_t id)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (ids[i] == id)
+            return true;
+    return false;
+}
+
+bool nm_model_replace_hosts(nm_model *m, yyjson_mut_val *hosts, const char *app, const char *when)
+{
+    TRY(yyjson_mut_is_arr(hosts));
+    size_t count = yyjson_mut_arr_size(hosts);
+    TRY(count <= m->hosts.limit);
+    int32_t *ids = count ? nm_bulk_calloc(count, sizeof(*ids)) : NULL;
+    TRY(!count || ids);
+    bool ok = false;
+    size_t i, n;
+    yyjson_mut_val *host;
+    yyjson_mut_arr_foreach(hosts, i, n, host)
+    {
+        if (!nm_monitor_i32(GET(host, "ID"), &ids[i]) || ids[i] < 0 ||
+            contains_host_id(ids, i, ids[i]) || yyjson_mut_is_true(GET(host, "Delete")) ||
+            yyjson_mut_is_true(GET(host, "DeleteAll")) ||
+            yyjson_mut_is_true(GET(host, "IsSwapping")))
+            goto done;
+    }
+    /* Remove omitted active hosts before adding new ones to the bounded list.
+     * Their aggregates and pending readings follow the normal deletion path. */
+    for (i = m->hosts.count; i > 0; --i) {
+        int32_t id = ((const nm_monitor_record *)m->hosts.items[i - 1])->ID;
+        if (!contains_host_id(ids, count, id) && !delete_host(m, id, false))
+            goto done;
+    }
+    ok = nm_model_updates(m, hosts, app, when);
+done:
+    free(ids);
+    return ok;
 }
 bool nm_model_init(nm_model *m, yyjson_mut_val *request, const char *app, const char *when)
 {

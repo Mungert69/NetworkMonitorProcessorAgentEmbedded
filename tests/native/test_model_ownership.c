@@ -48,7 +48,8 @@ int main(void)
     /* Fail each allocation in turn, not just one hand-picked error branch.
      * The owning cleanup path must accept every partially constructed state. */
     unsigned failures=0;
-    for(unsigned operation=0;operation<4;++operation) {
+    yyjson_mut_doc *replacement = parse("[{\"ID\":7,\"Address\":\"new.test\"},{\"ID\":9}]");
+    for(unsigned operation=0;operation<5;++operation) {
         bool reached_end=false;
         for(long position=0;position<4096;++position) {
             nm_model trial={0}; yyjson_mut_doc *encoded=NULL;
@@ -60,6 +61,9 @@ int main(void)
                 if(ok && operation==1) ok=nm_model_probe(&trial,7,true,9,"OK","up",when,3);
                 if(ok && operation==2) { encoded=nm_model_encode(&trial); ok=encoded!=NULL; }
                 if(ok && operation==3) ok=nm_model_updates(&trial,yyjson_mut_doc_get_root(input),"test-app",when);
+                if (ok && operation == 4)
+                    ok = nm_model_replace_hosts(&trial, yyjson_mut_doc_get_root(replacement),
+                                                "test-app", when);
             }
             long called=allocations; fail_at=-1;
             yyjson_mut_doc_free(encoded); nm_model_close(&trial);
@@ -73,6 +77,7 @@ int main(void)
     nm_records bounded={.limit=1}; nm_record *a=nm_record_new(NM_PING),*b=nm_record_new(NM_PING);
     assert(a&&b&&nm_records_append(&bounded,a)); assert(!nm_records_append(&bounded,b));
     nm_record_release(b); nm_records_free(&bounded);
+    yyjson_mut_doc_free(replacement);
     yyjson_mut_doc_free(before); yyjson_mut_doc_free(input); yyjson_mut_doc_free(config); nm_model_close(&live);
     printf("Typed ownership/COW/bounds and %u allocation-failure positions passed\n",failures);
     return 0;

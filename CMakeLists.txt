@@ -208,7 +208,7 @@ add_test(NAME native-ble_endpoint COMMAND test_ble_endpoint)
 set_tests_properties(native-endpoint_execution PROPERTIES TIMEOUT 30)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_executable(test_processor_commands tests/native/test_processor_commands.c
-  firmware/main/processor_commands.c)
+  firmware/main/processor_commands.c firmware/main/processor_messages.c)
 target_include_directories(test_processor_commands PRIVATE tests/stubs firmware/main)
 target_compile_definitions(test_processor_commands PRIVATE asm=__asm__)
 target_compile_options(test_processor_commands PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)

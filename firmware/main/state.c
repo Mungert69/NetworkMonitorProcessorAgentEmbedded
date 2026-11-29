@@ -265,14 +265,17 @@ bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_
         ++s->generation;
     return ok;
 }
-bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *updates)
+bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *updates,
+                          bool replace_all)
 {
     nm_model next = {0};
     char when[32];
     timestamp(when);
     if (!s || !nm_model_clone(&next, &s->core))
         return false;
-    bool ok = apply(s, &next, nm_model_updates(&next, updates, config->app_id, when));
+    bool valid = replace_all ? nm_model_replace_hosts(&next, updates, config->app_id, when)
+                             : nm_model_updates(&next, updates, config->app_id, when);
+    bool ok = apply(s, &next, valid);
     if (ok)
         ++s->generation;
     return ok;

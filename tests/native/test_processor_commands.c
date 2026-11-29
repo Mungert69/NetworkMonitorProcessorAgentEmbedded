@@ -2,6 +2,8 @@
  * test-command-signatures.sh; this checks ordering, routing and delegation. */
 #include "processor_internal.h"
 #include "command_security.h"
+#include "message_publish.h"
+#include "network.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,17 +48,58 @@ yyjson_mut_doc *nm_command_verify_mldsa_event(const char *message, size_t length
     yyjson_mut_doc_free(doc);
     return result;
 }
-bool nm_processor_publish_ready(processor *agent, bool value)
+static unsigned check_in, requests;
+unsigned nm_network_active_check_in(void)
 {
-    assert(agent && value);
-    ++ready;
+    return check_in;
+}
+bool nm_esp_ota_add_status_fields(yyjson_mut_doc *doc, yyjson_mut_val *data)
+{
+    return doc && data;
+}
+bool nm_esp_ota_pending(void)
+{
+    return false;
+}
+bool nm_esp_publish_event(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                          const char *topic, yyjson_mut_val *data, nm_message_encoding encoding,
+                          const char *type)
+{
+    (void)client;
+    assert(config && data && encoding == NM_MESSAGE_JSON);
+    if (!strcmp(topic, "processor/out/ready")) {
+        assert(!strcmp(type, "CProcessorReadyObj"));
+        ++ready;
+        yyjson_mut_val *flag = yyjson_mut_obj_get(data, "RequestHostConfig");
+        if (flag) {
+            assert(yyjson_mut_is_true(flag));
+            assert(yyjson_mut_is_true(yyjson_mut_obj_get(data, "IsProcessorReady")));
+            ++requests;
+        }
+    } else {
+        assert(!strcmp(topic, "processor/out/firmware-status"));
+        ++health;
+    }
     return true;
 }
-bool nm_processor_publish_firmware_status(processor *agent)
+static void test_subscription_ready(const nm_esp_config *config)
 {
-    assert(agent);
-    ++health;
-    return true;
+    processor agent = {.config = config, .connected = true};
+    assert(nm_processor_publish_ready(&agent, true) && requests == 0);
+    assert(nm_processor_publish_subscription_ready(&agent) && requests == 1);
+    assert(nm_processor_publish_subscription_ready(&agent) && requests == 1);
+    check_in = 1;
+    assert(nm_processor_publish_ready(&agent, false) && requests == 1);
+    assert(nm_processor_publish_subscription_ready(&agent) && requests == 2);
+    assert(nm_processor_publish_subscription_ready(&agent) && requests == 2);
+    check_in = 0; /* A connection outside a check-in carries ordinary readiness. */
+    assert(nm_processor_publish_subscription_ready(&agent) && requests == 2);
+    check_in = 2;
+    assert(nm_processor_publish_subscription_ready(&agent) && requests == 3);
+
+    processor boot_in_check_in = {.config = config, .connected = true};
+    assert(nm_processor_publish_subscription_ready(&boot_in_check_in) && requests == 4);
+    assert(nm_processor_publish_subscription_ready(&boot_in_check_in) && requests == 4);
 }
 static bool called(const char *operation, yyjson_mut_val *data)
 {
@@ -76,10 +119,13 @@ bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *c, yyjson_mut_val *
     assert(c);
     return called("init", data);
 }
-bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *c, yyjson_mut_val *data)
+static bool last_replace_all;
+bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *c, yyjson_mut_val *data,
+                          bool replace_all)
 {
     (void)s;
     assert(c && yyjson_mut_is_arr(data));
+    last_replace_all = replace_all;
     return called("updates", data);
 }
 bool nm_esp_state_alert(nm_esp_state *s, const nm_esp_config *c, esp_mqtt_client_handle_t client,
@@ -119,8 +165,8 @@ static void send(processor *agent, const char *route, const char *op, const char
 }
 int main(void)
 {
-    nm_esp_config config = {.auth_key = "test-key", .routing_id = "owned-route"};
-    processor agent = {.config = &config, .poll_seconds = 60};
+    nm_esp_config config = {.app_id = "test-app", .auth_key = "test-key", .routing_id = "owned-route"};
+    processor agent = {.config = &config, .connected = true, .poll_seconds = 60};
     const char *object = "{\"data\":{\"AuthKey\":\"test-key\",\"MonitorIPs\":[]}}";
     const char *protected_ops[] = {"processorInit", "processorQueueDic", "processorFirmwareUpdate",
                                    "processorFirmwareHealthAck", "processorCommand", "cancelCommand",
@@ -139,6 +185,15 @@ int main(void)
         assert(calls == before + 1);
     }
     assert(ready == 2 && health == 1);
+    unsigned before_refresh = calls;
+    send(&agent, "owned-route", "processorQueueDic",
+         "{\"data\":{\"AuthKey\":\"test-key\",\"MonitorIPs\":[],\"ReplaceAllHosts\":true}}");
+    assert(calls == before_refresh + 1 && last_replace_all);
+    send(&agent, "owned-route", "processorQueueDic", object);
+    assert(calls == before_refresh + 2 && !last_replace_all);
+    send(&agent, "owned-route", "processorQueueDic",
+         "{\"data\":{\"AuthKey\":\"test-key\",\"MonitorIPs\":[],\"ReplaceAllHosts\":\"true\"}}");
+    assert(calls == before_refresh + 2);
     operation_ok = false;
     send(&agent, "owned-route", "processorInit", object);
     send(&agent, "owned-route", "processorFirmwareHealthAck", object);
@@ -180,6 +235,8 @@ int main(void)
         send(&agent, "owned-route", protected_ops[i], object);
         assert(calls == before + 1);
     }
+    assert(requests == 0);
+    test_subscription_ready(&config);
     puts("Command dispatcher: all 11 operations, signature gating, AuthKey, routing and malformed "
          "input passed");
     return 0;
