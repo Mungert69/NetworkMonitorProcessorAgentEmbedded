@@ -13,6 +13,7 @@
 #include "ble_buffer.h"
 #include "status_led.h"
 #include "network.h"
+#include "storage_checkpoint.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -51,11 +52,12 @@ void app_main(void)
         return;
     }
     bool parasite = config.parasite_wifi_max_cycles != 0;
+    nm_storage_checkpoint_migration_once(parasite);
     nm_status_led_dim(parasite);
 #if CONFIG_PM_ENABLE
     if (parasite) {
         const esp_pm_config_t power = {
-            .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+            .max_freq_mhz = 160,
             .min_freq_mhz = 40,
             .light_sleep_enable = false,
         };

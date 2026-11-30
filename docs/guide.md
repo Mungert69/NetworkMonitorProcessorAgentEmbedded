@@ -586,7 +586,9 @@ Wi-Fi has no IP address, and their configuration is retained.
 Without an enabled network monitor, a parasite node checks in immediately and
 then once per hour. It tries Wi-Fi once per check-in and gives MQTT up to
 two minutes from the start of the check-in to receive new assignments and
-send backlog. A dropped connection ends the check-in early. The node retains
+send backlog. A backlog that is making progress can extend the check-in
+beyond two minutes. The extension ends when the backlog clears, the connection
+drops, or delivery stalls. The node retains
 unacknowledged readings and checks in even with an empty backlog. Remote
 assignments can take until the next check-in, and commands sent while the
 node is offline may need to be retried. Enabling a network monitor returns the
@@ -607,8 +609,9 @@ Omit the setting to use the driver default. Provision the setting into NVS
 and reboot to apply it.
 
 Both modes start sending stored readings when MQTT subscriptions are active.
-The device refills its bounded RAM delivery window as backend acknowledgements
-free pages, with a delivery check between monitoring cycles. See
+Parasite mode sends one backlog batch at a time and starts the next after Data
+acknowledges its readings. The device refills its bounded RAM delivery window as
+backend acknowledgements free pages, with delivery between monitoring cycles. See
 [offline storage](offline-storage.md) for the
 delivery contract.
 
@@ -647,7 +650,7 @@ physical startup/delivery evidence and fault-injection limits.
 
 The plain YD-ESP32-S3 board's WS2812 RGB LED uses GPIO48 (the separate Hal9000
 display board uses GPIO40). This is independent of the fixed power LED.
-Parasite mode enables dynamic CPU frequency scaling up to 240 MHz with
+Parasite mode enables dynamic CPU frequency scaling from 40 to 160 MHz with
 automatic light sleep off. When scanning, the Bluetooth controller uses modem
 sleep between radio events. The passive scan listens for 50 ms every 100 ms
 in both modes.

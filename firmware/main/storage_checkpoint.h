@@ -3,6 +3,8 @@
 #include "nm_esp.h"
 #include "network.h"
 #include <time.h>
+/* Startup only. In parasite mode, stop looking up legacy keys once retired. */
+void nm_storage_checkpoint_migration_once(bool enabled);
 /* Borrows and stamps an owned candidate snapshot, never the active model.
  * One blob write commits both clock and model; failure retains previous state. */
 static inline bool nm_storage_checkpoint_save_at(yyjson_mut_doc *snapshot, time_t now)

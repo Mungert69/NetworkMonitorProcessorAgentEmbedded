@@ -28,7 +28,7 @@ static bool recording_started; /* Written before task/callback creation. */
 static atomic_uint sync_generation;
 static atomic_uint cycle_count, parasite_limit, disconnects;
 static atomic_bool awaiting_monitor_policy, hourly_requested;
-static atomic_uint active_check_in;
+static atomic_uint active_check_in, backlog_check_in;
 static unsigned check_in_sequence; /* Network-task owned. Zero is reserved for idle. */
 static bool hourly_running, hourly_window;
 static int64_t hourly_due, hourly_deadline;
@@ -82,6 +82,10 @@ void nm_network_hourly(bool enabled)
 unsigned nm_network_active_check_in(void)
 {
     return atomic_load(&hourly_requested) ? atomic_load(&active_check_in) : 0;
+}
+void nm_network_backlog_check_in(unsigned check_in)
+{
+    atomic_store(&backlog_check_in, check_in);
 }
 bool nm_network_ready(void)
 {
@@ -237,13 +241,16 @@ static void hourly_step(int64_t now)
             return;
         if (connect_wifi_radio(now))
             return;
-    } else if (now < hourly_deadline) {
+    } else if (now < hourly_deadline ||
+               (nm_network_has_ip() && atomic_load(&backlog_check_in) == check_in_sequence)) {
         unsigned link = atomic_load(&wifi_link);
         if ((link & NM_WIFI_HAS_IP) ||
             (!(link & NM_WIFI_ACQUIRED_IP) && wifi_attempting && now < wifi_deadline &&
              attempt_disconnects == atomic_load(&disconnects)))
             return;
     }
+    if (now >= hourly_due)
+        hourly_due = now + INT64_C(3600000000);
     hourly_window = false;
     atomic_store(&active_check_in, 0);
     if (stop_wifi_radio())

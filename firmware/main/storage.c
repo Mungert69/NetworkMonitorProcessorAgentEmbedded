@@ -1,4 +1,5 @@
 #include "nm_esp.h"
+#include "storage_checkpoint.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -206,6 +207,13 @@ bool nm_esp_storage_has_key(const char *key)
     return error != ESP_ERR_NVS_NOT_FOUND;
 }
 
+static bool migration_once, migration_complete;
+
+void nm_storage_checkpoint_migration_once(bool enabled)
+{
+    migration_once = enabled;
+}
+
 bool nm_esp_storage_save(const char *key, yyjson_mut_val *value)
 {
     if (!key || !value)
@@ -235,23 +243,29 @@ bool nm_esp_storage_save(const char *key, yyjson_mut_val *value)
         error = nvs_set_blob(handle, key, bytes, size);
         if (error == ESP_OK)
             error = nvs_commit(handle);
-        if (error == ESP_OK && !strcmp(key, "monitoring")) {
+        if (error == ESP_OK && monitoring && !migration_complete) {
             /* The complete replacement is durable before retiring migration
              * inputs. Keeping both forever can exhaust the 2 MiB partition. */
             const char *legacy[] = {"monitors", "processor"};
             bool changed = false;
+            bool complete = true;
             for (size_t i = 0; i < sizeof(legacy) / sizeof(legacy[0]); ++i) {
                 esp_err_t cleanup = nvs_erase_key(handle, legacy[i]);
                 if (cleanup == ESP_OK)
                     changed = true;
-                else if (cleanup != ESP_ERR_NVS_NOT_FOUND)
+                else if (cleanup != ESP_ERR_NVS_NOT_FOUND) {
+                    complete = false;
                     ESP_LOGW(TAG, "legacy state cleanup deferred key=%s error=%s", legacy[i],
                              esp_err_to_name(cleanup));
+                }
             }
-            if (changed && nvs_commit(handle) != ESP_OK)
+            if (changed && nvs_commit(handle) != ESP_OK) {
+                complete = false;
                 ESP_LOGW(
                     TAG,
                     "legacy state cleanup commit deferred; monitoring snapshot is already durable");
+            }
+            migration_complete = migration_once && complete;
         }
         nvs_close(handle);
     }

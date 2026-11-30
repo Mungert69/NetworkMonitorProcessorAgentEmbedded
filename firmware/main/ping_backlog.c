@@ -467,6 +467,7 @@ bool nm_ping_backlog_save(nm_ping_backlog *q, nm_model *model)
     if (ok && page)
         ok = write_page(next, page, array);
     yyjson_mut_doc_free(page);
+    ok = nm_ping_storage_finish() && ok;
     next->count += new_count;
     next->wrapped = next->wrapped || model->sequence < q->sequence;
     next->sequence = model->sequence;
@@ -589,6 +590,7 @@ bool nm_ping_backlog_time_step(nm_ping_backlog *q, nm_model *model)
         }
         prune_discards(next);
     }
+    ok = nm_ping_storage_finish() && ok;
     nm_model view = candidate;
     view.pings.count = 0;
     yyjson_mut_doc *snapshot = ok ? nm_model_encode(&view) : NULL,

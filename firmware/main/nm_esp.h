@@ -157,6 +157,8 @@ bool nm_esp_state_save(nm_esp_state *state);
 /* Processor task only. Borrowed state/config/client; refills and publishes committed
  * readings between cycles. A new broker session retries retained readings. */
 void nm_esp_state_delivery_restart(nm_esp_state *state);
+/* Keep an hourly check-in open only while the parasite drain can make progress. */
+bool nm_esp_state_backlog_active(const nm_esp_state *state);
 bool nm_esp_state_deliver(nm_esp_state *state, const nm_esp_config *config,
                           esp_mqtt_client_handle_t client);
 bool nm_esp_state_cycle(nm_esp_state *state, const nm_esp_config *config,

@@ -19,6 +19,9 @@ static const char *sd_directory;
 static bool rotating_layout;
 static uint64_t layout_split;
 static unsigned layout_first;
+static bool parasite_sd, sd_recovery_done;
+static unsigned legacy_slots_checked;
+static uint64_t cleaned_empty_epoch, cleaned_empty_tail;
 void nm_ping_storage_layout(bool rotating, uint64_t split, unsigned first_slot)
 {
     rotating_layout = rotating;
@@ -31,6 +34,10 @@ bool nm_ping_storage_init(yyjson_mut_val *settings, const char *identity)
     nm_ping_storage_layout(false, 0, 0);
     sd_directory = nm_sd_card_mount(settings, identity);
     selected = sd_directory ? NM_PING_STORAGE_SD : NM_PING_STORAGE_NVS;
+    parasite_sd = sd_directory && yyjson_mut_is_true(yyjson_mut_obj_get(settings, "ParasiteMode"));
+    sd_recovery_done = false;
+    legacy_slots_checked = 0;
+    cleaned_empty_epoch = cleaned_empty_tail = 0;
     return true;
 }
 
@@ -65,9 +72,33 @@ enum {
 };
 static const uint8_t segment_magic[8] = {'N', 'M', 'P', 'S', 'E', 'G', 1, '\n'};
 static uint64_t durable_epoch, durable_head, durable_tail;
+static struct {
+    FILE *file;
+    uint64_t epoch, next_page;
+    long offset;
+} append;
+
+bool nm_ping_storage_finish(void)
+{
+    if (!append.file)
+        return true;
+    bool ok = fflush(append.file) == 0 && fsync(fileno(append.file)) == 0;
+    if (fclose(append.file))
+        ok = false;
+    append.file = NULL;
+    if (!ok) {
+        append.offset = 0;
+        sd_recovery_done = false;
+    }
+    return ok;
+}
 
 void nm_ping_storage_begin(uint64_t epoch, uint64_t head, uint64_t tail)
 {
+    if (append.offset && (append.epoch != epoch || append.next_page != tail)) {
+        append.offset = 0;
+        sd_recovery_done = false;
+    }
     durable_epoch = epoch;
     durable_head = head;
     durable_tail = tail;
@@ -170,25 +201,60 @@ static char *read_sd(uint64_t epoch, uint64_t page, size_t *length)
     *length = size;
     return bytes;
 }
+
+static bool append_block(FILE *file, uint64_t page, const char *bytes, size_t length)
+{
+    uint8_t block[BLOCK_HEADER];
+    write_integer(block, length, 4);
+    write_integer(block + 4, ~(uint32_t)length, 4);
+    write_integer(block + 8, page, 8);
+    return fwrite(block, 1, sizeof(block), file) == sizeof(block) &&
+           fwrite(bytes, 1, length, file) == length;
+}
+
+static bool stage_block(uint64_t page, const char *bytes, size_t length)
+{
+    if (!append_block(append.file, page, bytes, length)) {
+        append.offset = 0;
+        sd_recovery_done = false;
+        return false;
+    }
+    append.next_page = page + 1;
+    append.offset += BLOCK_HEADER + (long)length;
+    return true;
+}
+
 static bool write_sd(uint64_t epoch, uint64_t page, const char *bytes, size_t length)
 {
     if (durable_epoch != epoch || page < durable_tail)
         return false;
     char name[176], folder[160];
     uint64_t segment = page / NM_PING_SD_SEGMENT_PAGES;
-    if (!page_directory(folder, sizeof(folder), epoch, segment, true) ||
-        !path(name, sizeof(name), epoch, page))
+    if (append.file && append.offset && append.next_page == page &&
+        page % NM_PING_SD_SEGMENT_PAGES != 0)
+        return stage_block(page, bytes, length);
+    if (!nm_ping_storage_finish() || !path(name, sizeof(name), epoch, page))
+        return false;
+    if (!parasite_sd && !page_directory(folder, sizeof(folder), epoch, segment, true))
         return false;
     FILE *file = fopen(name, "r+b");
     bool created = false;
     if (!file && errno == ENOENT) {
+        if (parasite_sd && !page_directory(folder, sizeof(folder), epoch, segment, true))
+            return false;
         file = fopen(name, "w+b");
         created = file != NULL;
     }
     if (!file)
         return false;
     long offset = 0;
-    bool positioned = !created && segment_position(file, epoch, page, &offset);
+    struct stat st = {0};
+    bool sized = !created && parasite_sd && fstat(fileno(file), &st) == 0;
+    bool fast = sized && page % NM_PING_SD_SEGMENT_PAGES != 0 && append.offset &&
+                append.epoch == epoch && append.next_page == page && st.st_size == append.offset;
+    if (fast)
+        offset = append.offset;
+    bool positioned = fast || (!created && segment_position(file, epoch, page, &offset));
     if (!positioned) {
         uint64_t first = segment * NM_PING_SD_SEGMENT_PAGES;
         uint64_t last = first + NM_PING_SD_SEGMENT_PAGES - 1;
@@ -208,15 +274,18 @@ static bool write_sd(uint64_t epoch, uint64_t page, const char *bytes, size_t le
         positioned = fwrite(header, 1, sizeof(header), file) == sizeof(header);
         offset = SEGMENT_HEADER;
     }
-    uint8_t block[BLOCK_HEADER];
-    write_integer(block, length, 4);
-    write_integer(block + 4, ~(uint32_t)length, 4);
-    write_integer(block + 8, page, 8);
-    bool ok = positioned && fflush(file) == 0 && ftruncate(fileno(file), offset) == 0 &&
-              fseek(file, offset, SEEK_SET) == 0 &&
-              fwrite(block, 1, sizeof(block), file) == sizeof(block) &&
-              fwrite(bytes, 1, length, file) == length && fflush(file) == 0 &&
-              fsync(fileno(file)) == 0;
+    bool at_end = parasite_sd && (created || (sized && st.st_size == offset));
+    bool ok = positioned &&
+              (at_end || (fflush(file) == 0 && ftruncate(fileno(file), offset) == 0)) &&
+              fseek(file, offset, SEEK_SET) == 0;
+    if (ok && parasite_sd) {
+        append.file = file;
+        append.epoch = epoch;
+        append.offset = offset;
+        return stage_block(page, bytes, length);
+    }
+    ok = ok && append_block(file, page, bytes, length) && fflush(file) == 0 &&
+         fsync(fileno(file)) == 0;
     if (fclose(file))
         ok = false;
     return ok;
@@ -343,13 +412,20 @@ static bool hex_id(const char *name, uint64_t *id)
 static void collect_nvs(uint64_t epoch, uint64_t head, uint64_t tail)
 {
     static unsigned cursor;
+    if (parasite_sd && legacy_slots_checked == NM_PING_NVS_PAGES + 1)
+        return;
     nvs_handle_t handle;
     if (nvs_open_from_partition("nmdata", "nmpings", NVS_READWRITE, &handle) != ESP_OK)
         return;
     bool changed = false;
-    for (unsigned i = 0; i < 8; ++i) {
+    unsigned checks = 8;
+    bool complete = true;
+    if (parasite_sd && checks > NM_PING_NVS_PAGES + 1 - legacy_slots_checked)
+        checks = NM_PING_NVS_PAGES + 1 - legacy_slots_checked;
+    for (unsigned i = 0; i < checks; ++i) {
         char name[16];
-        snprintf(name, sizeof(name), "p%02u", cursor++ % (NM_PING_NVS_PAGES + 1));
+        unsigned slot = parasite_sd ? legacy_slots_checked + i : cursor++ % (NM_PING_NVS_PAGES + 1);
+        snprintf(name, sizeof(name), "p%02u", slot);
         bool obsolete = selected == NM_PING_STORAGE_SD;
         if (!obsolete) {
             size_t size = 0;
@@ -368,11 +444,16 @@ static void collect_nvs(uint64_t epoch, uint64_t head, uint64_t tail)
             obsolete = valid && (stored_epoch != epoch || page < head || page >= tail);
             yyjson_mut_doc_free(doc);
         }
-        if (obsolete && nvs_erase_key(handle, name) == ESP_OK)
-            changed = true;
+        if (obsolete) {
+            esp_err_t erased = nvs_erase_key(handle, name);
+            changed |= erased == ESP_OK;
+            complete &= erased == ESP_OK || erased == ESP_ERR_NVS_NOT_FOUND;
+        }
     }
     if (changed)
-        (void)nvs_commit(handle); /* Failed cleanup is retried on a later pass. */
+        complete &= nvs_commit(handle) == ESP_OK;
+    if (parasite_sd && complete)
+        legacy_slots_checked += checks;
     nvs_close(handle);
 }
 
@@ -386,12 +467,28 @@ void nm_ping_storage_collect(uint64_t epoch, uint64_t head, uint64_t tail)
     static DIR *root, *epochs, *groups;
     static char epoch_path[144], group_path[168];
     static uint64_t scan_epoch, scan_group;
-    if (!root)
+    static bool scan_failed;
+    if (parasite_sd && head == tail && tail &&
+        (cleaned_empty_epoch != epoch || cleaned_empty_tail != tail)) {
+        char name[176];
+        if (path(name, sizeof(name), epoch, tail - 1) && (unlink(name) == 0 || errno == ENOENT)) {
+            append.offset = 0;
+            cleaned_empty_epoch = epoch;
+            cleaned_empty_tail = tail;
+        }
+    }
+    if (parasite_sd && sd_recovery_done)
+        return;
+    if (!root) {
         root = opendir(sd_directory);
+        scan_failed = false;
+    }
     for (unsigned step = 0; root && step < 96; ++step) {
         DIR *current = groups ? groups : epochs ? epochs : root;
+        errno = 0;
         struct dirent *entry = readdir(current);
         if (!entry) {
+            scan_failed |= errno != 0;
             closedir(current);
             if (groups) {
                 groups = NULL;
@@ -401,6 +498,7 @@ void nm_ping_storage_collect(uint64_t epoch, uint64_t head, uint64_t tail)
                 (void)rmdir(epoch_path);
             } else {
                 root = NULL;
+                sd_recovery_done = !scan_failed;
             }
             continue;
         }
@@ -420,8 +518,8 @@ void nm_ping_storage_collect(uint64_t epoch, uint64_t head, uint64_t tail)
             if (scan_epoch != epoch || head == tail || last < head || first >= tail) {
                 char name[192];
                 int n = snprintf(name, sizeof(name), "%s/%s", group_path, entry->d_name);
-                if (n > 0 && (size_t)n < sizeof(name))
-                    (void)unlink(name);
+                if (n > 0 && (size_t)n < sizeof(name) && unlink(name) && errno != ENOENT)
+                    scan_failed = true;
             }
         } else {
             uint64_t id;
@@ -436,9 +534,11 @@ void nm_ping_storage_collect(uint64_t epoch, uint64_t head, uint64_t tail)
             if (epochs) {
                 scan_group = id;
                 groups = opendir(destination);
+                scan_failed |= !groups && errno != ENOENT;
             } else {
                 scan_epoch = id;
                 epochs = opendir(destination);
+                scan_failed |= !epochs && errno != ENOENT;
             }
         }
     }

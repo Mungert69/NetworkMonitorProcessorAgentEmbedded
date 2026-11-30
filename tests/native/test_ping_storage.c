@@ -18,6 +18,7 @@
     } while (0)
 static char directory[] = "/tmp/nm-ping-storage-XXXXXX";
 static bool use_sd, fail_set, fail_commit, fail_sync, fail_truncate, fail_stats, opened;
+static unsigned sync_calls, truncate_calls;
 static char *blobs[NM_PING_NVS_PAGES + 1], *staged;
 static size_t staged_slot;
 const char *nm_sd_card_mount(yyjson_mut_val *settings, const char *identity)
@@ -34,11 +35,13 @@ bool nm_sd_card_space(uint64_t *bytes)
 int __real_fsync(int fd);
 int __wrap_fsync(int fd)
 {
+    ++sync_calls;
     return fail_sync ? -1 : __real_fsync(fd);
 }
 int __real_ftruncate(int fd, off_t length);
 int __wrap_ftruncate(int fd, off_t length)
 {
+    ++truncate_calls;
     return fail_truncate ? -1 : __real_ftruncate(fd, length);
 }
 esp_err_t nvs_get_stats(const char *partition, nvs_stats_t *stats)
@@ -272,6 +275,46 @@ static void test_nvs_rotation_layout(void)
             yyjson_mut_doc_free(doc);
         }
 }
+static void test_parasite_sd_appends(void)
+{
+    use_sd = true;
+    yyjson_mut_doc *settings = parse("{\"ParasiteMode\":true}");
+    CHECK(nm_ping_storage_init(yyjson_mut_doc_get_root(settings), "test"));
+    yyjson_mut_doc_free(settings);
+    yyjson_mut_doc *doc = parse("{\"Epoch\":1,\"Page\":0,\"PingInfos\":[]}");
+    yyjson_mut_val *root = yyjson_mut_doc_get_root(doc);
+    sync_calls = truncate_calls = 0;
+
+    nm_ping_storage_begin(1, 0, 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(nm_json_put(doc, root, "Page", yyjson_mut_uint(doc, i)));
+        CHECK(nm_ping_storage_write(1, i, root));
+    }
+    CHECK(sync_calls == 0 && truncate_calls == 0);
+    CHECK(nm_ping_storage_finish());
+    CHECK(sync_calls == 1 && truncate_calls == 0);
+    nm_ping_storage_begin(1, 0, 2);
+    CHECK(nm_json_put(doc, root, "Page", yyjson_mut_uint(doc, 2)));
+    CHECK(nm_ping_storage_write(1, 2, root));
+    fail_sync = true;
+    CHECK(!nm_ping_storage_finish());
+    fail_sync = false;
+    CHECK(truncate_calls == 0);
+    nm_ping_storage_begin(1, 0, 2); /* A failed flush leaves the tail uncommitted. */
+    CHECK(nm_ping_storage_write(1, 2, root));
+    CHECK(nm_ping_storage_finish());
+    CHECK(truncate_calls == 1);
+    for (unsigned i = 0; i < 3; ++i) {
+        yyjson_mut_doc *read = nm_ping_storage_read(1, i);
+        CHECK(read &&
+              yyjson_mut_get_uint(yyjson_mut_obj_get(yyjson_mut_doc_get_root(read), "Page")) == i);
+        yyjson_mut_doc_free(read);
+    }
+    nm_ping_storage_collect(1, 3, 3);
+    CHECK(!nm_ping_storage_read(1, 0));
+    yyjson_mut_doc_free(doc);
+}
+
 int main(void)
 {
     test_nvs_rotation_layout();
@@ -279,6 +322,7 @@ int main(void)
     test_store(false);
     test_store(true);
     test_sd_segments();
+    test_parasite_sd_appends();
     char path[256];
     CHECK(snprintf(path, sizeof(path), "%s/0000000000000001/0000000000000000/0000000000000000.seg",
                    directory) > 0);

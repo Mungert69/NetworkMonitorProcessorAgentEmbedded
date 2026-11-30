@@ -28,6 +28,9 @@ void nm_ping_storage_begin(uint64_t epoch, uint64_t durable_head, uint64_t durab
  * write may replace only an uncommitted page; failed writes retain live pages. */
 yyjson_mut_doc *nm_ping_storage_read(uint64_t epoch, uint64_t page);
 bool nm_ping_storage_write(uint64_t epoch, uint64_t page, yyjson_mut_val *value);
+/* Finish and close any staged SD writes before a root checkpoint. Call even
+ * after a write failure; a failed finish must not advance the durable root. */
+bool nm_ping_storage_finish(void);
 bool nm_ping_storage_delete(uint64_t epoch, uint64_t page);
 /* Best-effort bounded reclamation after the root commit. Removes only this
  * processor's unreferenced page files/keys, including abandoned store epochs. */

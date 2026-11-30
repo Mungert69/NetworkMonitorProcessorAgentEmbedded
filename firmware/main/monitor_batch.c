@@ -75,19 +75,28 @@ static bool append_pending_chunk(yyjson_mut_doc *doc, const nm_model *model,
 }
 
 static bool send_pending_batch(yyjson_mut_doc *doc, const nm_esp_config *config,
-                               esp_mqtt_client_handle_t client)
+                               esp_mqtt_client_handle_t client, nm_monitor_batch_receipt *receipt)
 {
-    bool accepted =
-        nm_esp_publish_event(config, client, "processor/out/data", yyjson_mut_doc_get_root(doc),
-                             NM_MESSAGE_BROTLI_TUPLE, "ProcessorDataObj");
+    yyjson_mut_val *root = yyjson_mut_doc_get_root(doc);
+    yyjson_mut_val *pings = GET(root, "PingInfos");
+    size_t count = yyjson_mut_arr_size(pings);
+    if (receipt && count > receipt->capacity)
+        return false;
+    bool accepted = nm_esp_publish_event(config, client, "processor/out/data", root,
+                                         NM_MESSAGE_BROTLI_TUPLE, "ProcessorDataObj");
+    if (accepted && receipt) {
+        for (size_t i = 0; i < count; ++i)
+            receipt->ids[i] = yyjson_mut_get_uint(GET(yyjson_mut_arr_get(pings, i), "ID"));
+        receipt->count = count;
+    }
     if (accepted)
         nm_status_led_sent();
     return accepted;
 }
 
-bool nm_monitor_batch_send(const nm_esp_config *config, esp_mqtt_client_handle_t client,
-                           const nm_model *model, bool samples_only, bool (*proceed)(void *),
-                           void *context)
+static bool send_batches(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                         const nm_model *model, bool samples_only, bool (*proceed)(void *),
+                         void *context, nm_monitor_batch_receipt *receipt)
 {
     yyjson_mut_doc *doc = pending_batch(config, model);
     if (!doc)
@@ -137,10 +146,9 @@ bool nm_monitor_batch_send(const nm_esp_config *config, esp_mqtt_client_handle_t
                     cursor = original_cursor;
                     continue;
                 }
-                if (!send_pending_batch(doc, config, client)) {
-                    ok = false;
+                ok = send_pending_batch(doc, config, client, receipt);
+                if (!ok || receipt)
                     goto done;
-                }
                 yyjson_mut_doc_free(doc);
                 doc = pending_batch(config, model);
                 if (!doc) {
@@ -156,10 +164,24 @@ bool nm_monitor_batch_send(const nm_esp_config *config, esp_mqtt_client_handle_t
         } while (cursor < model->pings.count);
     }
     if ((!proceed || proceed(context)))
-        ok = (samples_only && !batch_chunks) || send_pending_batch(doc, config, client);
+        ok = (samples_only && !batch_chunks) || send_pending_batch(doc, config, client, receipt);
     else
         ok = false;
 done:
     yyjson_mut_doc_free(doc);
     return ok;
+}
+
+bool nm_monitor_batch_send(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                           const nm_model *model, bool samples_only, bool (*proceed)(void *),
+                           void *context)
+{
+    return send_batches(config, client, model, samples_only, proceed, context, NULL);
+}
+
+bool nm_monitor_batch_send_one(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                               const nm_model *model, bool (*proceed)(void *), void *context,
+                               nm_monitor_batch_receipt *receipt)
+{
+    return send_batches(config, client, model, true, proceed, context, receipt);
 }

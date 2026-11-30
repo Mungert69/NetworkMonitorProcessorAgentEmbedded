@@ -123,7 +123,7 @@ endif()
 add_executable(test_state_adapter tests/native/test_state_adapter.c tests/native/ping_storage_memory.c firmware/main/ping_backlog.c firmware/main/ble_buffer.c firmware/main/ble_cycle.c firmware/main/state.c firmware/main/monitor_batch.c firmware/main/message_publish.c
   firmware/main/monitor_numbers.c firmware/main/monitor_schedule.c ${NM_MODEL_SOURCES})
 target_include_directories(test_state_adapter PRIVATE tests/stubs firmware/main ${BROTLI_INCLUDE_DIR})
-target_compile_definitions(test_state_adapter PRIVATE _POSIX_C_SOURCE=200809L)
+target_compile_definitions(test_state_adapter PRIVATE _POSIX_C_SOURCE=200809L NM_TEST_FAKE_TIMER)
 target_compile_options(test_state_adapter PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
 target_link_libraries(test_state_adapter PRIVATE yyjson OpenSSL::Crypto
   ${BROTLI_ENC} ${BROTLI_DEC} ${BROTLI_COMMON} m Threads::Threads)

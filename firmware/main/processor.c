@@ -203,6 +203,13 @@ void nm_esp_processor_run(const nm_esp_config *config)
                 delivery_session = session;
             }
         }
+        if (config->parasite_wifi_max_cycles) {
+            unsigned check_in = nm_network_active_check_in();
+            nm_network_backlog_check_in(check_in && agent->delivery_ready && !time_paused &&
+                                                nm_esp_state_backlog_active(agent->state)
+                                            ? check_in
+                                            : 0);
+        }
         if ((pending || !agent->firmware_status_sent) && agent->connected && !agent->updating &&
             (int32_t)(now - next_health) >= 0) {
             nm_processor_publish_firmware_status(agent);
@@ -252,7 +259,8 @@ void nm_esp_processor_run(const nm_esp_config *config)
             next_poll = xTaskGetTickCount() + pdMS_TO_TICKS(agent->poll_seconds * 1000);
         }
         if (!agent->updating && !pending && agent->delivery_ready &&
-            (int32_t)(xTaskGetTickCount() - next_delivery) >= 0) {
+            (config->parasite_wifi_max_cycles ||
+             (int32_t)(xTaskGetTickCount() - next_delivery) >= 0)) {
             if (!nm_esp_state_deliver(agent->state, config, agent->client))
                 ESP_LOGW(TAG, "backlog delivery deferred; will retry");
             next_delivery = xTaskGetTickCount() + pdMS_TO_TICKS(1000);

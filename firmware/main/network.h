@@ -18,6 +18,9 @@ void nm_network_monitoring_started(unsigned parasite_max_cycles);
 void nm_network_hourly(bool enabled);
 /* Atomic query. Zero outside a scheduled hourly Wi-Fi window. */
 unsigned nm_network_active_check_in(void);
+/* Allow the current hourly window to continue past its ordinary deadline.
+ * Processor task supplies the current check-in number, or zero to release it. */
+void nm_network_backlog_check_in(unsigned check_in);
 bool nm_network_time_synced(void);
 /* Provisional monotonic recording timeline until the processor commits the
  * one-time correction. Offset is published once and remains stable this boot. */

@@ -21,6 +21,7 @@
 #include <time.h>
 
 static const char *TAG = "nm_state";
+enum { BACKLOG_ACK_SECONDS = 15, BACKLOG_MAX_ATTEMPTS = 2 };
 struct nm_esp_state {
     nm_model core;
     bool (*yield)(void *);
@@ -29,6 +30,11 @@ struct nm_esp_state {
     uint64_t generation; /* Owner-task configuration/reset epoch; never serialized. */
     nm_ping_backlog *backlog;
     uint64_t delivery_page; /* First page not yet submitted in this delivery pass. */
+    uint64_t batch_ids[NM_PING_WINDOW_RECORDS];
+    nm_monitor_batch_receipt in_flight;
+    int64_t delivery_deadline;
+    unsigned delivery_attempts;
+    bool delivery_stalled;
     bool time_started, time_done;
 };
 #define GET yyjson_mut_obj_get
@@ -80,6 +86,8 @@ nm_esp_state *nm_esp_state_new(const nm_esp_config *config)
     nm_esp_state *s = nm_bulk_calloc(1, sizeof(*s));
     if (!s)
         return NULL;
+    s->in_flight =
+        (nm_monitor_batch_receipt){.ids = s->batch_ids, .capacity = NM_PING_WINDOW_RECORDS};
     yyjson_mut_doc *snapshot = nm_esp_storage_load("monitoring"), *data = NULL, *hosts = NULL;
     bool ok = snapshot || !nm_esp_storage_has_key("monitoring");
     if (ok && !snapshot) {
@@ -280,6 +288,7 @@ bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_
         (yyjson_mut_is_true(GET(request, "Reset")) ||
          yyjson_mut_is_true(GET(request, "TotalReset")))) {
         nm_ping_backlog_reset(s->backlog);
+        nm_esp_state_delivery_restart(s);
         s->core.retain_infos = false;
     }
     if (ok)
@@ -301,6 +310,34 @@ bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *config, yyjson_m
         ++s->generation;
     return ok;
 }
+static bool batch_has_ping(const nm_monitor_batch_receipt *batch, uint64_t id)
+{
+    for (size_t i = 0; i < batch->count; ++i)
+        if (batch->ids[i] == id)
+            return true;
+    return false;
+}
+static void note_delivery_ack(nm_esp_state *s)
+{
+    size_t previous = s->in_flight.count;
+    size_t remaining = 0;
+    for (size_t i = 0; i < previous; ++i) {
+        uint64_t id = s->in_flight.ids[i];
+        for (size_t p = 0; p < s->core.pings.count; ++p) {
+            if (((const nm_ping_record *)s->core.pings.items[p])->ID == id) {
+                s->in_flight.ids[remaining++] = id;
+                break;
+            }
+        }
+    }
+    s->in_flight.count = remaining;
+    if (remaining < previous) {
+        s->delivery_stalled = false;
+        s->delivery_attempts = remaining ? 1 : 0;
+        s->delivery_deadline =
+            remaining ? esp_timer_get_time() + INT64_C(1000000) * BACKLOG_ACK_SECONDS : 0;
+    }
+}
 bool nm_esp_state_ack(nm_esp_state *s, yyjson_mut_val *response)
 {
     nm_model next = {0};
@@ -310,9 +347,11 @@ bool nm_esp_state_ack(nm_esp_state *s, yyjson_mut_val *response)
     if (valid && s->backlog)
         valid = nm_ping_backlog_ack(s->backlog, &s->core, response);
     bool ok = apply(s, &next, valid);
-    if (ok)
+    if (ok) {
+        note_delivery_ack(s);
         ESP_LOGI(TAG, "application acknowledgement applied in RAM; pending_pings=%u",
                  (unsigned)nm_esp_state_pending_ping_count(s));
+    }
     return ok;
 }
 bool nm_esp_state_user_event(nm_esp_state *s, yyjson_mut_val *event)
@@ -449,7 +488,12 @@ static bool publish_all(nm_esp_state *s, const nm_esp_config *config,
     uint64_t generation = s->generation;
     bool alerts = publish_alerts(s, &snapshot, generation, config, client);
     publication_cursor cursor = {.state = s, .generation = generation};
-    bool data = nm_monitor_batch_send(config, client, &snapshot, false, continue_batch, &cursor);
+    /* Parasite backlog messages share the backend's one outstanding job slot.
+     * Cycles continue probing/saving and sending alerts while the drain owns it. */
+    bool paced =
+        config->parasite_wifi_max_cycles && s->backlog && nm_esp_state_pending_ping_count(s) != 0;
+    bool data =
+        paced || nm_monitor_batch_send(config, client, &snapshot, false, continue_batch, &cursor);
     bool current = publication_continue(s, generation);
     nm_model_close(&snapshot);
     if (data && current)
@@ -469,6 +513,59 @@ static bool refresh_publication_dates(nm_esp_state *s)
 void nm_esp_state_delivery_restart(nm_esp_state *s)
 {
     s->delivery_page = 0;
+    s->in_flight.count = 0;
+    s->delivery_attempts = 0;
+    s->delivery_deadline = 0;
+    s->delivery_stalled = false;
+}
+
+bool nm_esp_state_backlog_active(const nm_esp_state *s)
+{
+    return s && !s->delivery_stalled &&
+           (s->in_flight.count || nm_esp_state_pending_ping_count(s) != 0);
+}
+
+static bool deliver_paced(nm_esp_state *s, const nm_esp_config *config,
+                          esp_mqtt_client_handle_t client, bool hourly, int64_t now)
+{
+    if (now < s->delivery_deadline || (hourly && s->delivery_stalled))
+        return true;
+    if (!nm_esp_state_pending_ping_count(s)) {
+        nm_esp_state_delivery_restart(s);
+        return true;
+    }
+    if (s->delivery_stalled)
+        nm_esp_state_delivery_restart(s);
+    if (s->delivery_attempts >= BACKLOG_MAX_ATTEMPTS) {
+        s->delivery_stalled = true;
+        s->delivery_deadline = now + INT64_C(60000000);
+        ESP_LOGW(TAG, "backlog stalled without application acknowledgement");
+        return true;
+    }
+    ++s->delivery_attempts;
+    s->delivery_deadline = now + INT64_C(1000000) * BACKLOG_ACK_SECONDS;
+    if (!nm_ping_backlog_refill(s->backlog, &s->core) || !refresh_publication_dates(s))
+        return false;
+    nm_model snapshot = {0};
+    if (!nm_model_clone(&snapshot, &s->core))
+        return false;
+    nm_ping_backlog_delivery_view(s->backlog, &snapshot, 0);
+    if (s->in_flight.count) {
+        for (size_t i = snapshot.pings.count; i > 0; --i)
+            if (!batch_has_ping(&s->in_flight,
+                                ((const nm_ping_record *)snapshot.pings.items[i - 1])->ID))
+                nm_records_remove(&snapshot.pings, i - 1);
+    }
+    publication_cursor cursor = {.state = s, .generation = s->generation};
+    bool sent = nm_monitor_batch_send_one(config, client, &snapshot, continue_batch, &cursor,
+                                          &s->in_flight);
+    nm_model_close(&snapshot);
+    if (sent && s->in_flight.count) {
+        s->delivery_deadline = esp_timer_get_time() + INT64_C(1000000) * BACKLOG_ACK_SECONDS;
+        /* The batch builder can service a late ACK while preparing a retry. */
+        note_delivery_ack(s);
+    }
+    return sent;
 }
 
 bool nm_esp_state_deliver(nm_esp_state *s, const nm_esp_config *config,
@@ -476,6 +573,9 @@ bool nm_esp_state_deliver(nm_esp_state *s, const nm_esp_config *config,
 {
     if (!s->backlog || !client || !nm_network_ready() || nm_esp_state_time_paused(s))
         return true;
+    if (config->parasite_wifi_max_cycles)
+        return deliver_paced(s, config, client, nm_network_active_check_in() != 0,
+                             esp_timer_get_time());
     if (!nm_ping_backlog_refill(s->backlog, &s->core))
         return false;
     uint64_t end = nm_ping_backlog_window_end(s->backlog);

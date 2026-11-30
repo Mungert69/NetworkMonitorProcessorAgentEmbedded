@@ -46,6 +46,18 @@ static struct {
 static unsigned save_calls, fail_save_at, probe_count;
 extern int64_t nm_test_recording_utc;
 static bool network_ready = true, correction_pending, drop_during_network_probe;
+static int64_t monotonic_us;
+static unsigned active_check_in;
+
+int64_t esp_timer_get_time(void)
+{
+    return monotonic_us;
+}
+
+unsigned nm_network_active_check_in(void)
+{
+    return active_check_in;
+}
 static unsigned completed_cycles;
 static int64_t correction_seconds;
 bool nm_network_correction(int64_t *offset)
@@ -205,6 +217,8 @@ static void cleanup(void)
 }
 static void reset(void)
 {
+    monotonic_us = 0;
+    active_check_in = 0;
     cleanup();
     nm_test_ping_reset();
     nm_ble_buffer_reset();
@@ -1616,10 +1630,9 @@ static void test_fast_backlog_delivery(void)
 {
     const char *sensor = "{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"AA:BB:CC:DD:EE:FF\","
                          "\"EndPointType\":\"blebroadcast\",\"Enabled\":true}]}";
-    for (unsigned parasite = 0; parasite < 2; ++parasite) {
+    for (unsigned nvs = 0; nvs < 2; ++nvs) {
         reset();
-        nm_test_ping_mode = parasite ? NM_PING_STORAGE_NVS : NM_PING_STORAGE_SD;
-        config.parasite_wifi_max_cycles = parasite ? 4 : 0;
+        nm_test_ping_mode = nvs ? NM_PING_STORAGE_NVS : NM_PING_STORAGE_SD;
         config.max_pending_ping_infos = 128;
         nm_esp_state *s = initialized(sensor);
         network_ready = false;
@@ -1676,6 +1689,64 @@ static void test_fast_backlog_delivery(void)
         expect_delivery(5, 2);
         nm_esp_state_free(s);
     }
+    nm_test_ping_reset();
+}
+
+static void test_parasite_ack_paced_delivery(void)
+{
+    reset();
+    nm_test_ping_mode = NM_PING_STORAGE_SD;
+    config.parasite_wifi_max_cycles = 4;
+    config.max_pending_ping_infos = 128;
+    nm_esp_state *s = initialized("{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"AA:BB:CC:DD:EE:FF\","
+                                  "\"EndPointType\":\"blebroadcast\",\"Enabled\":true}]}");
+    network_ready = false;
+    for (unsigned i = 0; i < 6; ++i)
+        CHECK(cycle(s));
+    network_ready = true;
+    active_check_in = 1;
+    CHECK(nm_esp_state_backlog_active(s));
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    expect_delivery(1, 2);
+    acknowledge(s, 999);
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    expect_delivery(0, 0);
+    acknowledge(s, 1);
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    expect_delivery(0, 0);
+    monotonic_us += INT64_C(16000000);
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    expect_delivery(2, 1);
+    acknowledge(s, 2);
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    expect_delivery(3, 2);
+    CHECK(cycle(s)); /* Continued sampling cannot compete with the in-flight upload. */
+    for (size_t i = 0; i < message_count; ++i)
+        CHECK(strcmp(messages[i].topic, "processor/out/data") != 0);
+    clear_messages();
+    monotonic_us += INT64_C(16000000);
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    expect_delivery(3, 2);
+    monotonic_us += INT64_C(16000000);
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    CHECK(!nm_esp_state_backlog_active(s));
+    CHECK(nm_esp_state_pending_ping_count(s) == 5);
+    monotonic_us += INT64_C(60000000);
+    CHECK(nm_esp_state_deliver(s, &config, &broker));
+    expect_delivery(0, 0);
+    active_check_in = 2;
+    nm_esp_state_delivery_restart(s);
+    CHECK(nm_esp_state_backlog_active(s));
+    for (unsigned first = 3; first <= 7; first += 2) {
+        unsigned count = first == 7 ? 1 : 2;
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(first, count);
+        for (unsigned i = 0; i < count; ++i)
+            acknowledge(s, first + i);
+    }
+    CHECK(!nm_esp_state_backlog_active(s));
+    CHECK(nm_esp_state_pending_ping_count(s) == 0);
+    nm_esp_state_free(s);
     nm_test_ping_reset();
 }
 
@@ -1812,6 +1883,7 @@ int main(int argc, char **argv)
                  {"radio_demand", test_radio_demand},
                  {"parasite_offline_probes", test_parasite_offline_probes},
                  {"fast_backlog_delivery", test_fast_backlog_delivery},
+                 {"parasite_ack_paced_delivery", test_parasite_ack_paced_delivery},
                  {"ble_cycle_buffer", test_ble_cycle_buffer},
                  {"measurement_limits", test_measurement_limits},
                  {"measurement_samples", test_measurement_samples},

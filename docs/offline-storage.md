@@ -28,13 +28,20 @@ published in the current cycle. The ordering keeps every published pending readi
 backend acknowledgement, including acknowledgements arriving after a save.
 
 When MQTT command subscriptions are active, both Wi-Fi modes also check for
-delivery between monitoring cycles, at most once per second. Whole pages
+delivery between monitoring cycles. Whole pages
 acknowledged at the head free slots for later committed pages. Follow-up batches
 send readings from newly loaded pages with their parents. Cycle publications
 and new broker sessions retry the retained unacknowledged window. This
 keeps the same RAM window and wire-size limits. Advancing the cursor between
 cycles is a RAM operation. Only a successful cycle snapshot makes that progress
 durable and permits reclaiming the retired pages.
+
+Parasite mode packs one backlog message up to the existing wire-size and RAM
+limits, then waits for Data to acknowledge its readings. Acknowledged batches
+advance immediately. The device retries the remaining IDs once after 15 seconds
+without progress. Another 15 seconds without progress releases the hourly
+Wi-Fi extension and leaves unacknowledged readings queued for the next check-in.
+The normal check-in window still applies to host configuration and other traffic.
 
 Backend `removePingInfos` acknowledgements immediately remove matching readings
 from that window in RAM, with the resulting masks committed at cycle completion.
@@ -118,6 +125,13 @@ See [startup and retries](guide.md#boot-router-recovery-and-rgb-indicator).
    root snapshot with the updated queue cursor and acknowledgement masks.
 5. Only after that root commit succeeds, release newly stored readings from RAM
    and reclaim pages no longer referenced by the durable root.
+
+With SD in parasite mode, consecutive blocks use a cached append offset and
+share one flush per touched segment before the NVS root commit. Opening an
+existing segment after an interrupted write validates its prefix and truncates
+only the uncommitted suffix. Reclamation follows the queue head. A bounded
+recovery scan and the legacy flash cleanup stop after completing for this boot,
+and an interrupted staging operation can schedule another recovery scan.
 
 Failed page writes or root saves retain RAM data and the previous durable root.
 Pause further probes and retry persistence on the next cycle. Acknowledgements

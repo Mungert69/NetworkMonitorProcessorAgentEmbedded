@@ -98,6 +98,10 @@ bool nm_ping_storage_delete(uint64_t epoch, uint64_t page)
     }
     return true;
 }
+bool nm_ping_storage_finish(void)
+{
+    return true;
+}
 void nm_ping_storage_collect(uint64_t epoch, uint64_t head, uint64_t tail)
 {
     (void)epoch;

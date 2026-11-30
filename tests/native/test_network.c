@@ -170,6 +170,7 @@ static void reset(void)
     nm_network_hourly(false);
     hourly_running = hourly_window = false;
     atomic_store(&active_check_in, 0);
+    nm_network_backlog_check_in(0);
     check_in_sequence = 0;
     hourly_due = hourly_deadline = 0;
     atomic_store(&disconnects, 0);
@@ -352,11 +353,44 @@ static void ota_holds_check_in(nm_esp_config c)
     assert(!nm_network_has_ip() && wifi_stops == 1 && !nm_network_ota_begin());
 }
 
+static void backlog_holds_only_its_check_in(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 4;
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    unsigned first = nm_network_active_check_in();
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    nm_network_backlog_check_in(first);
+    step(121);
+    assert(nm_network_has_ip() && nm_network_active_check_in() == first);
+    wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+    step(122);
+    assert(!nm_network_has_ip() && !nm_network_active_check_in());
+    step(3600);
+    unsigned second = nm_network_active_check_in();
+    assert(second && second != first);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    step(3720);
+    assert(!nm_network_has_ip() && !nm_network_active_check_in());
+    step(7200);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    nm_network_backlog_check_in(nm_network_active_check_in());
+    step(7320);
+    assert(nm_network_has_ip());
+    nm_network_backlog_check_in(0);
+    step(7321);
+    assert(!nm_network_has_ip());
+}
+
 int main(void)
 {
     nm_esp_config c = {.wifi_ssid = "test", .wifi_password = "password"};
     reset();
     ota_holds_check_in(c);
+    backlog_holds_only_its_check_in(c);
     reset();
     assert(nm_esp_wifi_connect(&c)); /* Offline startup returns without waiting. */
     assert(tasks == 1 && now_us == 0 && wall == 1640995200 && !nm_network_ready());
