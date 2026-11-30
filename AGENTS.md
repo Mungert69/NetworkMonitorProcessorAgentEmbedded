@@ -21,6 +21,15 @@ Use [docs/guide.md](docs/guide.md) for provisioning, dev/live configuration,
 emulation, physical flashing and OTA. Do not infer the current machine, running
 process, credentials or backend from an earlier conversation.
 
+For ESP-IDF setup, follow the [installation guide](docs/guide.md#setting-up-a-new-development-machine).
+Check for an existing installation with `./tools/idf-local.sh idf.py --version`
+before installing. If the check fails, inspect the home-directory paths and
+run `eim list` if EIM is available. The standard SDK checkout is
+`$HOME/.espressif/v6.1/esp-idf`, with shared tools in `$HOME/.espressif/tools`.
+The wrapper honors `EIM_BIN` and otherwise finds EIM on `PATH` or at
+`$HOME/.local/bin/eim`. Install the toolchain under `$HOME/.espressif` when it
+is missing. Firmware build output belongs in `firmware/build/`.
+
 ## Authoritative .NET references
 
 - `~/code/NetworkMonitorProcessorAgent`: original C#/.NET processor; the

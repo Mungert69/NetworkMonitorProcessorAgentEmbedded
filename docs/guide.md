@@ -28,17 +28,23 @@ sudo apt install -y git wget flex bison gperf python3 python3-venv \
   cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0 jq
 ```
 
-Install EIM using [Espressif's EIM instructions](https://docs.espressif.com/projects/idf-im-ui/en/latest/installation.html), then install this project's toolchain for ESP32-S3:
+First run `./tools/idf-local.sh idf.py --version` to check for an existing v6.1
+installation. The wrapper uses `EIM_BIN` when set. Otherwise it looks for `eim`
+on `PATH` and then at `$HOME/.local/bin/eim`. If EIM is missing, follow
+[Espressif's EIM instructions](https://docs.espressif.com/projects/idf-im-ui/en/latest/installation.html).
+If ESP-IDF v6.1 is missing, install it for ESP32-S3 under `$HOME/.espressif`.
+If `eim` is outside `PATH`, use its full path in the install command.
 
 ```sh
-eim install --idf-versions v6.1 --target esp32s3 --cleanup true \
+eim install --path "$HOME/.espressif" --idf-versions v6.1 --target esp32s3 --cleanup true \
   --do-not-track true --skip-components-download true
-eim run 'idf.py --version' v6.1
+./tools/idf-local.sh idf.py --version
 ```
 
-If EIM is not on `PATH`, set `EIM_BIN` to its executable. The runner defaults
-to v6.1 and `firmware/build`; `NM_IDF_VERSION` and `NM_IDF_BUILD_DIR` override
-those defaults. The sole production configuration is the checked-in
+The SDK checkout is `$HOME/.espressif/v6.1/esp-idf`, and EIM keeps shared tools
+in `$HOME/.espressif/tools`. Project scripts default to v6.1 and write firmware
+build output to `firmware/build`. `NM_IDF_VERSION` and `NM_IDF_BUILD_DIR`
+override those defaults. The sole production configuration is the checked-in
 `firmware/sdkconfig.production`. It selects Picolibc without Newlib
 compatibility; the build rejects either Newlib selection or compatibility.
 Use `firmware/build` for the active build. Do not create alternate production
