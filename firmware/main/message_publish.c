@@ -111,14 +111,27 @@ size_t nm_esp_event_wire_size(const nm_esp_config *config, yyjson_mut_val *paylo
     return valid ? length : 0;
 }
 
-bool nm_esp_publish_event(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+static bool publish_event(const nm_esp_config *config, esp_mqtt_client_handle_t client,
                           const char *topic, yyjson_mut_val *data, nm_message_encoding encoding,
-                          const char *type)
+                          const char *type, int qos)
 {
     size_t length = 0;
     char *body = encode_event(config, data, encoding, type, &length);
     bool ok = body && length <= NM_ESP_MAX_PUBLICATION &&
-              esp_mqtt_client_publish(client, topic, body, (int)length, 1, 0) >= 0;
+              esp_mqtt_client_publish(client, topic, body, (int)length, qos, 0) >= 0;
     free(body);
     return ok;
+}
+
+bool nm_esp_publish_event(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                          const char *topic, yyjson_mut_val *data, nm_message_encoding encoding,
+                          const char *type)
+{
+    return publish_event(config, client, topic, data, encoding, type, 1);
+}
+
+bool nm_esp_publish_event_once(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                               const char *topic, yyjson_mut_val *data, const char *type)
+{
+    return publish_event(config, client, topic, data, NM_MESSAGE_JSON, type, 0);
 }

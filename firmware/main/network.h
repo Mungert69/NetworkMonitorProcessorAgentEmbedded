@@ -7,6 +7,9 @@
  * in this boot. Once synchronized, temporary NTP failure does not invalidate a running clock. */
 bool nm_network_ready(void);
 bool nm_network_has_ip(void);
+/* OTA owns the radio only if it acquires the hold while the link has IP. */
+bool nm_network_ota_begin(void);
+void nm_network_ota_end(void);
 /* Called by the processor after each completed monitoring cycle. */
 void nm_network_cycle_complete(void);
 /* Called by the processor once enrollment and startup have finished. */

@@ -20,6 +20,7 @@ __asm__(".pushsection .rodata\n"
         "_binary_command_signing_mldsa_public_pem_end:\n.popsection\n");
 
 static unsigned calls, ready, health, verified;
+static unsigned ota_failures;
 static bool valid_signature = true, operation_ok = true;
 static char last_operation[64];
 bool nm_command_requires_signature(const char *operation)
@@ -88,6 +89,21 @@ bool nm_esp_publish_event(const nm_esp_config *config, esp_mqtt_client_handle_t 
     }
     return true;
 }
+bool nm_esp_publish_event_once(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                               const char *topic, yyjson_mut_val *data, const char *type)
+{
+    (void)client;
+    assert(!strcmp(topic, "processor/out/firmware-status"));
+    assert(!strcmp(type, "CProcessorFirmwareStatusObj"));
+    assert(!strcmp(string_field(data, "AppID"), config->app_id));
+    assert(!strcmp(string_field(data, "AuthKey"), config->auth_key));
+    assert(!strcmp(string_field(data, "Status"), "Failed"));
+    assert(!strcmp(string_field(data, "RequestId"), "11111111-1111-4111-8111-111111111111"));
+    assert(!strcmp(string_field(data, "Version"), "0.6.0"));
+    assert(!strcmp(string_field(data, "Message"), "Fresh time synchronization failed"));
+    ++ota_failures;
+    return true;
+}
 static void test_subscription_ready(const nm_esp_config *config)
 {
     processor agent = {.config = config, .connected = true};
@@ -154,8 +170,9 @@ bool nm_esp_state_ack(nm_esp_state *s, yyjson_mut_val *data)
     (void)s;
     return called("ack", data);
 }
-bool nm_esp_ota_confirm_from_backend(yyjson_mut_val *data)
+bool nm_esp_ota_confirm_from_backend(yyjson_mut_val *data, const char **failure)
 {
+    assert(failure && !*failure);
     return called("health", data);
 }
 bool nm_processor_start_update(processor *agent, yyjson_mut_val *data)
@@ -245,6 +262,13 @@ int main(void)
     }
     assert(requests == 0);
     test_subscription_ready(&config);
+    nm_processor_report_ota_failure(&agent, "11111111-1111-4111-8111-111111111111", "0.6.0",
+                                    "Fresh time synchronization failed");
+    assert(ota_failures == 1);
+    agent.connected = false;
+    nm_processor_report_ota_failure(&agent, "11111111-1111-4111-8111-111111111111", "0.6.0",
+                                    "Fresh time synchronization failed");
+    assert(ota_failures == 1);
     puts("Command dispatcher: all 11 operations, signature gating, AuthKey, routing and malformed "
          "input passed");
     return 0;

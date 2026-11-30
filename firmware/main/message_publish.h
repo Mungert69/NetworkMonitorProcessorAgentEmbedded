@@ -13,6 +13,9 @@ typedef enum {
 bool nm_esp_publish_event(const nm_esp_config *config, esp_mqtt_client_handle_t client,
                           const char *topic, yyjson_mut_val *payload, nm_message_encoding encoding,
                           const char *type);
+/* QoS 0 publication. A disconnected client discards this event. */
+bool nm_esp_publish_event_once(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                               const char *topic, yyjson_mut_val *data, const char *type);
 /* Returns the exact encoded wire length, or 0 if encoding/allocation fails.
  * The result is independent of the broker's publish acceptance. */
 size_t nm_esp_event_wire_size(const nm_esp_config *config, yyjson_mut_val *payload,

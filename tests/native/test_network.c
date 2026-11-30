@@ -327,9 +327,36 @@ static void hourly_retries(nm_esp_config c)
     assert(!nm_network_active_check_in());
 }
 
+static void ota_holds_check_in(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 4;
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    assert(!nm_network_ota_begin());
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    auto_reply = true;
+    step(1);
+    step(2);
+    step(119);
+    assert(nm_network_ota_begin());
+    assert(!nm_network_ota_begin() && !stop_wifi_radio());
+    auto_step = true;
+    assert(nm_esp_clock_sync());
+    step(122);
+    assert(nm_network_has_ip() && wifi_stops == 0);
+    nm_network_ota_end();
+    step(123);
+    assert(!nm_network_has_ip() && wifi_stops == 1 && !nm_network_ota_begin());
+}
+
 int main(void)
 {
     nm_esp_config c = {.wifi_ssid = "test", .wifi_password = "password"};
+    reset();
+    ota_holds_check_in(c);
     reset();
     assert(nm_esp_wifi_connect(&c)); /* Offline startup returns without waiting. */
     assert(tasks == 1 && now_us == 0 && wall == 1640995200 && !nm_network_ready());

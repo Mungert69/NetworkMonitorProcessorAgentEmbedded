@@ -89,7 +89,11 @@ void nm_processor_dispatch(processor *agent, const command *message)
         accepted = nm_esp_state_ack(agent->state, data);
     } else if (yyjson_mut_is_obj(data) && key_matches(agent, data) &&
                !strcmp(operation, "processorFirmwareHealthAck")) {
-        accepted = nm_esp_ota_confirm_from_backend(data);
+        const char *failure = NULL;
+        accepted = nm_esp_ota_confirm_from_backend(data, &failure);
+        if (failure)
+            nm_processor_report_ota_failure(agent, string_field(data, "RequestId"),
+                                            string_field(data, "Version"), failure);
         if (accepted) {
             nm_processor_publish_firmware_status(agent);
             nm_processor_publish_ready(agent, true);

@@ -34,11 +34,21 @@ static inline int compare_version(const unsigned left[3], const unsigned right[3
         if (left[i] != right[i]) return left[i] > right[i] ? 1 : -1;
     return 0;
 }
-/* An authenticated owner may upgrade or downgrade, but not reinstall the running version. */
-static inline bool ota_version_permitted(const char *target, const char *running)
+/* Different versions have distinct embedded headers. For a same-version
+ * update, compare the SHA-256 of the complete signed images. */
+static inline bool ota_image_permitted(const char *target, const char *running,
+                                       const char *target_sha256, const char *running_sha256)
 {
     unsigned proposed[3], current[3];
     return parse_version(target, proposed) && parse_version(running, current) &&
-           compare_version(proposed, current) != 0;
+           (compare_version(proposed, current) != 0 ||
+            (target_sha256 && running_sha256 && strcmp(target_sha256, running_sha256) != 0));
+}
+
+static inline bool ota_image_matches(const char *target, const char *running,
+                                     const char *target_sha256, const char *running_sha256)
+{
+    return target && running && target_sha256 && running_sha256 && strcmp(target, running) == 0 &&
+           strcmp(target_sha256, running_sha256) == 0;
 }
 #endif

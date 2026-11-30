@@ -1,4 +1,5 @@
 #include "message_publish.h"
+#include "esp_log.h"
 #include "network.h"
 #include "processor_internal.h"
 
@@ -68,4 +69,24 @@ bool nm_processor_publish_firmware_status(processor *agent)
     if (ok && !nm_esp_ota_pending())
         agent->firmware_status_sent = true;
     return ok;
+}
+
+void nm_processor_report_ota_failure(void *context, const char *request_id, const char *version,
+                                     const char *message)
+{
+    processor *agent = context;
+    ESP_LOGW("nm_ota", "%s", message);
+    if (!agent->connected)
+        return;
+    yyjson_mut_doc *doc = nm_json_new();
+    yyjson_mut_val *data = yyjson_mut_obj(doc);
+    if (data && yyjson_mut_obj_add_strcpy(doc, data, "AppID", agent->config->app_id) &&
+        yyjson_mut_obj_add_strcpy(doc, data, "AuthKey", agent->config->auth_key) &&
+        yyjson_mut_obj_add_strcpy(doc, data, "RequestId", request_id) &&
+        yyjson_mut_obj_add_strcpy(doc, data, "Version", version) &&
+        yyjson_mut_obj_add_str(doc, data, "Status", "Failed") &&
+        yyjson_mut_obj_add_strcpy(doc, data, "Message", message))
+        nm_esp_publish_event_once(agent->config, agent->client, "processor/out/firmware-status",
+                                  data, "CProcessorFirmwareStatusObj");
+    yyjson_mut_doc_free(doc);
 }

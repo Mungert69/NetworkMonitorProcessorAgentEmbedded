@@ -30,7 +30,8 @@ idf_component_register(
                    "service-hints.csv"
     REQUIRES esp_psram spi_flash esp_wifi esp_event esp_netif nvs_flash
              mqtt mbedtls lwip esp_http_client tcp_transport esp_timer esp_https_ota
-             app_update bt espressif__brotli quantum_wolfssl esp_driver_rmt fatfs sdmmc esp_driver_sdspi esp_driver_spi esp_pm)
+             app_update bt espressif__brotli quantum_wolfssl esp_driver_rmt fatfs sdmmc esp_driver_sdspi esp_driver_spi esp_pm
+    PRIV_REQUIRES bootloader_support)
 # Observe fresh ARP replies without replacing the driver input callback or
 # changing lwIP's cache. The wrapper forwards every packet to the real handler.
 target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=etharp_input")

@@ -134,6 +134,7 @@ void nm_esp_processor_run(const nm_esp_config *config)
              "processor started routing_id=%s max_monitors=%u pending_limit=%u command_queue=%u",
              config->routing_id, config->max_monitors, config->max_pending_ping_infos,
              (unsigned)NM_ESP_COMMAND_QUEUE_CAPACITY);
+    nm_esp_ota_set_failure_reporter(nm_processor_report_ota_failure, agent);
     nm_status_led_stage(NM_LED_RUNNING);
     TickType_t next_poll = xTaskGetTickCount() + pdMS_TO_TICKS(agent->poll_seconds * 1000);
     TickType_t next_health = xTaskGetTickCount() + pdMS_TO_TICKS(10000);
@@ -181,7 +182,8 @@ void nm_esp_processor_run(const nm_esp_config *config)
         if (config->parasite_wifi_max_cycles) {
             bool ble, wifi;
             nm_esp_state_radio_demand(agent->state, &ble, &wifi);
-            nm_network_hourly(!wifi && !pending && !agent->updating);
+            if (!agent->updating)
+                nm_network_hourly(!wifi && !pending);
             if (!parasite_active && !pending) {
                 nm_network_monitoring_started(config->parasite_wifi_max_cycles);
                 parasite_active = true;

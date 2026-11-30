@@ -105,12 +105,19 @@ bool nm_esp_clock_sync(void);
 int64_t nm_esp_storage_clock_load(void);
 bool nm_esp_ota_can_install(const char *url, const char *version, const char *sha256,
                             const char *request_id);
-bool nm_esp_ota_install(const nm_esp_config *config, const char *url, const char *version,
-                        const char *sha256, const char *request_id);
+bool nm_esp_ota_request_valid(const char *request_id, const char *version);
+/* Borrows inputs. Reboots on success, otherwise returns a static failure reason. */
+const char *nm_esp_ota_install(const nm_esp_config *config, const char *url, const char *version,
+                               const char *sha256, const char *request_id);
+typedef void (*nm_ota_failure_reporter)(void *context, const char *request_id, const char *version,
+                                        const char *message);
+/* Register once before MQTT starts; context remains valid until reboot. */
+void nm_esp_ota_set_failure_reporter(nm_ota_failure_reporter report, void *context);
 void nm_esp_ota_start_health_watchdog(void);
 bool nm_esp_ota_pending(void);
 bool nm_esp_ota_add_status_fields(yyjson_mut_doc *doc, yyjson_mut_val *data);
-bool nm_esp_ota_confirm_from_backend(yyjson_mut_val *data);
+/* Sets failure only for a matched request whose image could not be confirmed. */
+bool nm_esp_ota_confirm_from_backend(yyjson_mut_val *data, const char **failure);
 void nm_esp_processor_run(const nm_esp_config *config);
 bool nm_esp_endpoint_supported(const char *type);
 /* Startup only, before probe tasks start. Never resets outstanding operation accounting. */

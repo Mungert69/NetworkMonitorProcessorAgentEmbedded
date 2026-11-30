@@ -17,11 +17,18 @@ int main(void)
     assert(compare_version(a, a) == 0);
     assert(parse_version("1.0.0", a));
     assert(compare_version(a, b) > 0);
-    assert(ota_version_permitted("0.1.10", "0.1.9"));
-    assert(ota_version_permitted("0.1.9", "0.1.10"));
-    assert(!ota_version_permitted("0.1.9", "0.1.9"));
-    assert(!ota_version_permitted("01.1.9", "0.1.10"));
-    assert(!ota_version_permitted("0.1.9", "invalid"));
+    const char *old_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const char *new_hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    assert(ota_image_permitted("0.1.10", "0.1.9", new_hash, NULL));
+    assert(ota_image_permitted("0.1.9", "0.1.10", new_hash, NULL));
+    assert(ota_image_permitted("0.6.0", "0.6.0", new_hash, old_hash));
+    assert(!ota_image_permitted("0.6.0", "0.6.0", old_hash, old_hash));
+    assert(!ota_image_permitted("0.6.0", "0.6.0", new_hash, NULL));
+    assert(!ota_image_permitted("01.1.9", "0.1.10", new_hash, old_hash));
+    assert(!ota_image_permitted("0.1.9", "invalid", new_hash, old_hash));
+    assert(ota_image_matches("0.6.0", "0.6.0", new_hash, new_hash));
+    assert(!ota_image_matches("0.6.0", "0.6.0", new_hash, old_hash));
+    assert(!ota_image_matches("0.6.0", "0.5.4", new_hash, new_hash));
     puts("OTA version policy tests passed");
     return 0;
 }

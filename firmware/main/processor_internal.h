@@ -37,6 +37,7 @@ typedef struct {
     TickType_t last_resource_tick;
     struct nm_cmd_job *cmd_job; /* Owner task; worker has only private request/result. */
     char last_cmd_id[129];
+    char ota_request_id[37]; /* Processor task owns the active request identity. */
 } processor;
 
 static inline const char *string_field(yyjson_mut_val *object, const char *name)
@@ -48,6 +49,8 @@ static inline const char *string_field(yyjson_mut_val *object, const char *name)
 bool nm_processor_publish_ready(processor *agent, bool ready);
 bool nm_processor_publish_subscription_ready(processor *agent, const char *oldest_date_started);
 bool nm_processor_publish_firmware_status(processor *agent);
+void nm_processor_report_ota_failure(void *context, const char *request_id, const char *version,
+                                     const char *message);
 void nm_processor_dispatch(processor *agent, const command *message);
 void nm_processor_mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *event_data);
 bool nm_processor_start_update(processor *agent, yyjson_mut_val *data);

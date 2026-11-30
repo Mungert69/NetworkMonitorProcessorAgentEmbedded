@@ -18,9 +18,9 @@
 #include <time.h>
 
 static const char *TAG = "nm_network";
-/* IP acceptance, current IP and the acquisition latch share a word so a
- * delayed callback cannot mark a stopped radio online. */
-enum { NM_WIFI_ACCEPT_IP = 1, NM_WIFI_HAS_IP = 2, NM_WIFI_ACQUIRED_IP = 4 };
+/* IP state and the OTA hold share a word so a delayed IP callback cannot
+ * revive a stopped radio and OTA admission can arbitrate with shutdown. */
+enum { NM_WIFI_ACCEPT_IP = 1, NM_WIFI_HAS_IP = 2, NM_WIFI_ACQUIRED_IP = 4, NM_WIFI_OTA_HOLD = 8 };
 static atomic_uint wifi_link = NM_WIFI_ACCEPT_IP;
 static atomic_bool fresh_request, correction_available, correction_applied;
 static int64_t boot_us, boot_utc, correction_offset;
@@ -52,6 +52,19 @@ bool nm_network_time_synced(void)
 bool nm_network_has_ip(void)
 {
     return (atomic_load(&wifi_link) & NM_WIFI_HAS_IP) != 0;
+}
+bool nm_network_ota_begin(void)
+{
+    unsigned link = atomic_load(&wifi_link);
+    do {
+        if (!(link & NM_WIFI_HAS_IP) || (link & NM_WIFI_OTA_HOLD))
+            return false;
+    } while (!atomic_compare_exchange_weak(&wifi_link, &link, link | NM_WIFI_OTA_HOLD));
+    return true;
+}
+void nm_network_ota_end(void)
+{
+    atomic_fetch_and(&wifi_link, ~(unsigned)NM_WIFI_OTA_HOLD);
 }
 void nm_network_cycle_complete(void)
 {
@@ -128,7 +141,11 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 }
 static bool stop_wifi_radio(void)
 {
-    atomic_store(&wifi_link, 0);
+    unsigned link = atomic_load(&wifi_link);
+    do {
+        if (link & NM_WIFI_OTA_HOLD)
+            return false;
+    } while (!atomic_compare_exchange_weak(&wifi_link, &link, 0));
     if (wifi_running) {
         esp_err_t error = esp_wifi_stop();
         if (error != ESP_OK && error != ESP_ERR_WIFI_NOT_STARTED) {
@@ -147,7 +164,7 @@ static void parasite_wait(unsigned limit)
 {
     unsigned link = atomic_load(&wifi_link);
     do {
-        if (link & NM_WIFI_HAS_IP)
+        if (link & (NM_WIFI_HAS_IP | NM_WIFI_OTA_HOLD))
             return; /* An IP reply arrived while the task was checking the attempt. */
     } while (!atomic_compare_exchange_weak(&wifi_link, &link, 0));
     if (link & NM_WIFI_ACQUIRED_IP)
@@ -181,7 +198,11 @@ static bool connect_wifi_radio(int64_t now)
     esp_err_t error = wifi_running ? ESP_OK : start_wifi_radio();
     if (error == ESP_OK) {
         wifi_running = true;
-        atomic_store(&wifi_link, NM_WIFI_ACCEPT_IP);
+        unsigned link = atomic_load(&wifi_link);
+        do {
+            if (link & (NM_WIFI_HAS_IP | NM_WIFI_OTA_HOLD))
+                return true;
+        } while (!atomic_compare_exchange_weak(&wifi_link, &link, NM_WIFI_ACCEPT_IP));
         attempt_disconnects = atomic_load(&disconnects);
         error = esp_wifi_connect();
     }
@@ -254,12 +275,8 @@ static void parasite_step(int64_t now, unsigned limit)
         parasite_wait(limit);
     }
 }
-/* One nonblocking service step; also exercised directly by native tests. */
-static void network_step(int64_t now)
+static void service_wifi(int64_t now)
 {
-    if (atomic_load(&awaiting_monitor_policy))
-        return;
-    bool connected = nm_network_has_ip();
     unsigned limit = atomic_load(&parasite_limit);
     bool hourly = limit && atomic_load(&hourly_requested);
     if (hourly != hourly_running) {
@@ -278,7 +295,7 @@ static void network_step(int64_t now)
         hourly_step(now);
     else if (limit)
         parasite_step(now, limit);
-    else if (!connected && now >= wifi_due) {
+    else if (!nm_network_has_ip() && now >= wifi_due) {
         esp_err_t error = esp_wifi_connect();
         unsigned delay = retry_seconds[retry_index];
         if (retry_index + 1 < sizeof(retry_seconds) / sizeof(retry_seconds[0]))
@@ -286,7 +303,16 @@ static void network_step(int64_t now)
         wifi_due = now + (int64_t)delay * 1000000;
         ESP_LOGI(TAG, "Wi-Fi attempt: %s; next retry in %u s", esp_err_to_name(error), delay);
     }
-    connected = nm_network_has_ip();
+}
+/* One nonblocking service step; also exercised directly by native tests. */
+static void network_step(int64_t now)
+{
+    if (atomic_load(&awaiting_monitor_policy))
+        return;
+    /* Keep servicing SNTP while OTA owns the radio. */
+    if (!(atomic_load(&wifi_link) & NM_WIFI_OTA_HOLD))
+        service_wifi(now);
+    bool connected = nm_network_has_ip();
     if (connected) {
         retry_index = 0;
         /* A later loss gets one prompt attempt, then the normal backoff. */
@@ -347,6 +373,8 @@ bool nm_esp_clock_sync(void)
     atomic_store(&fresh_request, true);
     int64_t deadline = esp_timer_get_time() + INT64_C(18000000);
     while (esp_timer_get_time() < deadline) {
+        if (!nm_network_has_ip())
+            break;
         if (atomic_load(&sync_generation) != generation)
             return true;
         vTaskDelay(pdMS_TO_TICKS(100));
