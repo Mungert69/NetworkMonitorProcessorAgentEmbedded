@@ -1,4 +1,5 @@
 #include "esp_log.h"
+#include "mqtt_transport.h"
 #include "status_led.h"
 #include "processor_internal.h"
 #include <stdio.h>
@@ -28,6 +29,9 @@ void nm_processor_mqtt_event(void *arg, esp_event_base_t base, int32_t id, void 
     processor *agent = arg;
     esp_mqtt_event_handle_t event = event_data;
     switch ((esp_mqtt_event_id_t)id) {
+    case MQTT_EVENT_BEFORE_CONNECT:
+        nm_mqtt_transport_require_tls13(event);
+        break;
     case MQTT_EVENT_CONNECTED:
         nm_status_led_mqtt(true);
         agent->delivery_ready = false;

@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "mqtt_transport.h"
 #include "nm_capabilities.h"
 #include "nm_command_limits.h"
 #include "nm_memory.h"
@@ -37,7 +38,9 @@ static void mqtt_event(void *context, esp_event_base_t base, int32_t id, void *r
     enrollment *state = context;
     esp_mqtt_event_handle_t event = raw;
     enrollment_message message = {0};
-    if (id == MQTT_EVENT_CONNECTED) {
+    if (id == MQTT_EVENT_BEFORE_CONNECT) {
+        nm_mqtt_transport_require_tls13(event);
+    } else if (id == MQTT_EVENT_CONNECTED) {
         for (size_t i = 0; i < 2; ++i)
             state->subscription[i] = esp_mqtt_client_subscribe(event->client, state->topic[i], 1);
     } else if (id == MQTT_EVENT_SUBSCRIBED && (event->msg_id == state->subscription[0] ||

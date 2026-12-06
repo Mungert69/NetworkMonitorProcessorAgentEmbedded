@@ -360,6 +360,7 @@ const char *nm_esp_ota_install(const nm_esp_config *config, const char *url, con
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     esp_http_client_config_t http = {
         .url = url,
+        .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_3,
         .timeout_ms = 15000,
         .buffer_size = 4096,
         .buffer_size_tx = 1024,

@@ -52,8 +52,16 @@ sdkconfig or build directories.
 
 Concurrent probes, MQTT and BLE require both `CONFIG_MBEDTLS_THREADING_C=y`
 and `CONFIG_MBEDTLS_THREADING_PTHREAD=y`. `sdkconfig.production` enables these
-and the build rejects configurations that disable them. Do not replace private
-provisioned device configuration.
+and the build rejects configurations that disable them.
+
+Backend MQTT (runtime and enrollment), enrollment HTTPS and OTA require TLS 1.3.
+`sdkconfig.production` enables `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3` and the build
+rejects a configuration that omits it, because ESP-TLS otherwise falls back to
+TLS 1.2 with only a log warning. Monitored HTTPS endpoints are deliberately not
+pinned: they negotiate the highest mutually supported version, so a TLS 1.2-only
+target remains probeable. The `quantum` endpoints continue to use wolfSSL TLS 1.3,
+and the `Openssl` command keeps its explicit TLS 1.2 diagnostic mode. Do not
+replace private provisioned device configuration.
 
 Initialize repository submodules with `git submodule update --init --recursive`.
 Restore the existing private OTA signing key securely under `../securefiles/`

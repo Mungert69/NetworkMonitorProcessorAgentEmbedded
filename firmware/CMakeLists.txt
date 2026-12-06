@@ -24,6 +24,15 @@ if(NOT CONFIG_MBEDTLS_THREADING_C OR NOT CONFIG_MBEDTLS_THREADING_PTHREAD)
     message(FATAL_ERROR
         "Concurrent crypto requires MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD. Enable both in the selected sdkconfig; existing configs retain old values.")
 endif()
+# ESP-TLS logs a warning and silently keeps the default protocol range when a
+# TLS 1.3 request is not compiled in. Backend MQTT, enrollment and OTA are
+# restricted to TLS 1.3, so refuse to build a configuration that cannot honour
+# that contract. Monitored HTTPS endpoints are not pinned and still negotiate
+# with TLS 1.2-only targets.
+if(NOT CONFIG_MBEDTLS_SSL_PROTO_TLS1_3)
+    message(FATAL_ERROR
+        "Backend TLS requires MBEDTLS_SSL_PROTO_TLS1_3. Enable it in sdkconfig.production; ESP-TLS would otherwise fall back to TLS 1.2.")
+endif()
 include(../cmake/brotli-quality-zero.cmake)
 nm_brotli_quality_zero(brotlienc
     "${CMAKE_CURRENT_SOURCE_DIR}/managed_components/espressif__brotli/brotli" "${PYTHON}")

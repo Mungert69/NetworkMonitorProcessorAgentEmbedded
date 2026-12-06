@@ -88,6 +88,7 @@ Within `firmware/main/`, put work in the following places:
 | `openssl_arguments.c` | Bounded OpenSSL CLI parsing; see the API/CLI subset in `docs/openssl-adapter.md` |
 | `service_hints.*`, `service-hints.csv` | Read-only IANA TCP service labels; refresh the sorted data with `tools/update-service-hints.py` |
 | `processor_mqtt.c` | MQTT events, subscriptions and command-buffer enqueueing |
+| `mqtt_transport.*` | Broker TLS 1.3 policy on the ESP-MQTT transport; no payload handling |
 | `processor_commands.c` | Route checking, signature/AuthKey gates and command delegation |
 | `nm_probe_pool.c`, `nm_probe_pool.h` | Bounded concurrent endpoint-probe executor; endpoint I/O only, never touches the model |
 | `processor_messages.c`, `message_publish.c` | Ready/status payloads; shared event encoding/publication |

@@ -14,6 +14,7 @@ yyjson_mut_doc *nm_enrollment_request(const char *url, const char *form, int *st
         return NULL;
     esp_http_client_config_t options = {.url = url,
                                         .crt_bundle_attach = esp_crt_bundle_attach,
+                                        .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_3,
                                         .timeout_ms = 15000,
                                         .disable_auto_redirect = true,
                                         .method = form ? HTTP_METHOD_POST : HTTP_METHOD_GET};

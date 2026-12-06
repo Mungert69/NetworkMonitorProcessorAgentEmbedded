@@ -5,7 +5,7 @@ idf_component_register(
         "config.c" "config_reset.c" "network.c" "serial_console.c" "wifi_setup.c"
         "enrollment.c" "enrollment_http.c" "enrollment_oauth.c" "enrollment_registration.c"
         # Runtime orchestration and message boundaries.
-        "processor.c" "processor_mqtt.c" "processor_commands.c"
+        "processor.c" "processor_mqtt.c" "mqtt_transport.c" "processor_commands.c"
         "processor_cmd.c" "cmd_processor_message.c" "quantum_cert_cmd_processor.c"
         "quantum_connect_cmd_processor.c" "cmd_arguments.c"
         "camera_capture_cmd_processor.c" "camera_capture.c" "camera_xml.c" "camera_http.c" "camera_rtsp.c" "camera_socket.c" "camera_jpeg.c"

@@ -20,6 +20,13 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("# CONFIG_LIBC_PICOLIBC_NEWLIB_COMPATIBILITY is not set", config)
         self.assertNotIn("NM_IDF_SDKCONFIG", (ROOT / "tools/build-firmware.sh").read_text())
 
+    def test_production_sdkconfig_enables_tls13(self):
+        config = (ROOT / "firmware/sdkconfig.production").read_text()
+        self.assertIn("CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y", config)
+        self.assertIn("CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y", config)
+        cmake = (ROOT / "firmware/CMakeLists.txt").read_text()
+        self.assertIn("CONFIG_MBEDTLS_SSL_PROTO_TLS1_3", cmake)
+
     def test_no_duplicate_processor_and_native_headers_resolve(self):
         self.assertFalse((ROOT / "src").exists())
         self.assertFalse((ROOT / "include").exists())

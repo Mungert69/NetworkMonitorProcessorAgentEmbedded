@@ -56,8 +56,13 @@ failure tests and deliberate embedded adaptations.
 `quantum` and `quantumcert` use the
 [wolfSSL provider](../tests/integration/quantum/README.md), which is part of the
 released firmware. Its native and physical-board tests compile the production
-TLS module. MQTT/HTTP/OTA continue to use ESP-IDF's mbedTLS integration. See the
-licensing and algorithm-coverage notes before distributing firmware; the
+TLS module. MQTT/HTTP/OTA continue to use ESP-IDF's mbedTLS integration.
+Backend MQTT (runtime and enrollment), enrollment HTTPS and OTA require TLS 1.3:
+`sdkconfig.production` enables `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3`, the build
+rejects configurations that omit it, and those connection paths set their
+minimum and maximum version explicitly. Monitored HTTPS endpoints continue to
+negotiate, so a TLS 1.2-only target can still be probed. See the licensing and
+algorithm-coverage notes before distributing firmware; the
 [licensing checklist](licensing.md) covers matching source and notices.
 
 Monitoring uses typed C records and bounded collections (`monitor_model.h`),
@@ -135,6 +140,7 @@ processor implementation in this repository.
 | `status_led.*` | Optional single-owner RGB boot/connectivity indicator and nonblocking host-probe flashes |
 | `config.c`, `config_reset.c`, `network.c` | Config persistence/binding, durable serial resets, background Wi-Fi/time and atomic send readiness |
 | `enrollment.c`, `enrollment_oauth.c`, `enrollment_http.c`, `enrollment_registration.c` | Enrollment sequence, device OAuth/identity, bounded HTTPS, signed broker registration |
+| `mqtt_transport.*` | Broker TLS policy: restricts the ESP-MQTT transport to TLS 1.3 before connect; no payload or subscription handling |
 | `processor.c`, `processor_mqtt.c`, `processor_commands.c` | Runtime loop and monitor-driven radio demand, MQTT callback/queue ownership, validated command dispatch |
 | `processor_cmd.c`, `cmd_processor_message.*` | Bounded command worker/replies and .NET output codec |
 | `cmd_processor_catalog.*`, `cmd_arguments.*`, `cmd_output.*` | Fixed typed command dispatch, bounded CLI parsing and owned PSRAM output |
