@@ -133,6 +133,10 @@ bool nm_model_updates(nm_model *, yyjson_mut_val *, const char *, const char *);
 /* Mutates a candidate only. Hosts and strings are borrowed for the call. */
 bool nm_model_replace_hosts(nm_model *, yyjson_mut_val *, const char *, const char *);
 bool nm_model_init(nm_model *, yyjson_mut_val *, const char *, const char *);
+/* Embedded offline-queue adaptation: routine Reset updates dataset state but
+ * preserves pending PingInfos and their monotonic ID sequence. TotalReset still
+ * discards them. */
+bool nm_model_init_preserve_pending(nm_model *, yyjson_mut_val *, const char *, const char *);
 bool nm_model_ack(nm_model *, yyjson_mut_val *);
 bool nm_model_alert(nm_model *, const char *, yyjson_mut_val *, const char *);
 bool nm_model_user_event(nm_model *, yyjson_mut_val *);

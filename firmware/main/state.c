@@ -280,16 +280,24 @@ bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_
     timestamp(when);
     if (!s || !nm_model_clone(&next, &s->core))
         return false;
-    bool ok = nm_model_init(&next, request, config->app_id, when);
+    bool object = yyjson_mut_is_obj(request);
+    bool reset = object && yyjson_mut_is_true(GET(request, "Reset"));
+    bool total_reset = object && yyjson_mut_is_true(GET(request, "TotalReset"));
+    bool preserve_pending = reset && !total_reset && nm_esp_state_pending_ping_count(s) != 0;
+    if (preserve_pending && s->backlog)
+        next.retain_infos = true;
+    bool ok = preserve_pending
+                  ? nm_model_init_preserve_pending(&next, request, config->app_id, when)
+                  : nm_model_init(&next, request, config->app_id, when);
     if (ok && !next.schedule->initialized)
         ok = nm_schedule_configure(next.schedule, config->root);
     ok = apply(s, &next, ok);
-    if (ok && s->backlog &&
-        (yyjson_mut_is_true(GET(request, "Reset")) ||
-         yyjson_mut_is_true(GET(request, "TotalReset")))) {
+    if (ok && s->backlog && (total_reset || (reset && !preserve_pending))) {
         nm_ping_backlog_reset(s->backlog);
         nm_esp_state_delivery_restart(s);
         s->core.retain_infos = false;
+    } else if (ok && preserve_pending && s->backlog) {
+        s->core.retain_infos = true;
     }
     if (ok)
         ++s->generation;

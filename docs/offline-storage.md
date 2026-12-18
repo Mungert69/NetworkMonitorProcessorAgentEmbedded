@@ -141,10 +141,14 @@ snapshot policy. Checksums, strict lengths, epoch/page identity and bounded JSON
 decoding detect corrupt or misrouted pages; they are not a substitute for testing
 SD/FAT power-loss behaviour on hardware.
 
-Dataset reset discards the queue logically, then commits the new cursor at cycle
-completion before old slots can be reused. Re-registration/factory reset retains
-its existing explicit data-discard behaviour. Old firmware does not understand
-the paged queue; do not expect it to deliver an existing paged backlog.
+A routine dataset `Reset` resets counters and `DateStarted`, applies the new host
+configuration and `PingParams`, and preserves pending readings and the monotonic
+ping-ID sequence so queued readings continue draining after the rollover.
+`TotalReset` and re-registration/factory reset retain the explicit
+data-discard behaviour: the queue is discarded logically, then the new cursor is
+committed at cycle completion before old slots can be reused. Old firmware does
+not understand the paged queue; do not expect it to deliver an existing paged
+backlog.
 
 Backend unavailability does not bypass OTA health checks or clock requirements.
 Initial provisioning/enrollment still needs Wi-Fi and NTP. Enrolled devices can

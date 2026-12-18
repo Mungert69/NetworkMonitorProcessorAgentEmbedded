@@ -1750,6 +1750,66 @@ static void test_parasite_ack_paced_delivery(void)
     nm_test_ping_reset();
 }
 
+static void test_reset_preserves_pending(void)
+{
+    const char *sensor = "{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"AA:BB:CC:DD:EE:FF\","
+                         "\"EndPointType\":\"blebroadcast\",\"Enabled\":true}]}";
+    for (unsigned nvs = 0; nvs < 2; ++nvs) {
+        reset();
+        nm_test_ping_mode = nvs ? NM_PING_STORAGE_NVS : NM_PING_STORAGE_SD;
+        config.parasite_wifi_max_cycles = 4;
+        config.max_pending_ping_infos = 128;
+        nm_esp_state *s = initialized(sensor);
+        network_ready = false;
+        for (unsigned i = 0; i < 6; ++i)
+            CHECK(cycle(s));
+        CHECK(nm_esp_state_pending_ping_count(s) == 6);
+        /* Exercise a reset after part of the old backlog has been acknowledged. */
+        network_ready = true;
+        active_check_in = 1;
+        CHECK(nm_esp_state_deliver(s, &config, &broker));
+        expect_delivery(1, 2);
+        acknowledge(s, 1);
+        acknowledge(s, 2);
+        CHECK(nm_esp_state_pending_ping_count(s) == 4);
+        network_ready = false;
+        yyjson_mut_doc *reset_doc =
+            parse("{\"Reset\":true,\"PingParams\":{\"Timeout\":4321},"
+                  "\"MonitorIPs\":[{\"ID\":7,\"Address\":\"AA:BB:CC:DD:EE:FF\","
+                  "\"EndPointType\":\"blebroadcast\",\"Enabled\":true}]}");
+        CHECK(nm_esp_state_init(s, &config, ROOT(reset_doc)));
+        yyjson_mut_doc_free(reset_doc);
+        CHECK(nm_esp_state_pending_ping_count(s) == 4);
+        /* New monitoring continues immediately; dataset stats reset while the
+         * new ping ID continues the old sequence (IDs 1..6 already used). */
+        CHECK(cycle(s));
+        CHECK(nm_esp_state_pending_ping_count(s) == 5);
+        CHECK(number(info(), "PacketsSent") == 1);
+        CHECK(number(data(), "PiIDKey") == 8);
+        CHECK(number(GET(stored(), "PingParams"), "Timeout") == 4321);
+        /* Old readings and the new cycle drain together in order. */
+        network_ready = true;
+        for (unsigned first = 3; first <= 7; first += 2) {
+            unsigned count = first == 7 ? 1 : 2;
+            CHECK(nm_esp_state_deliver(s, &config, &broker));
+            expect_delivery(first, count);
+            for (unsigned i = 0; i < count; ++i)
+                acknowledge(s, first + i);
+        }
+        CHECK(nm_esp_state_pending_ping_count(s) == 0);
+        /* With an empty queue a reset may safely restart IDs at 1. */
+        network_ready = false;
+        reset_doc = parse("{\"Reset\":true}");
+        CHECK(nm_esp_state_init(s, &config, ROOT(reset_doc)));
+        yyjson_mut_doc_free(reset_doc);
+        CHECK(cycle(s));
+        CHECK(nm_esp_state_pending_ping_count(s) == 1);
+        CHECK(number(data(), "PiIDKey") == 2);
+        nm_esp_state_free(s);
+    }
+    nm_test_ping_reset();
+}
+
 static void test_storage_backed_offline(void)
 {
     for (unsigned concurrent = 0; concurrent < 2; ++concurrent) {
@@ -1878,6 +1938,7 @@ int main(int argc, char **argv)
         const char *name;
         void (*run)(void);
     } tests[] = {{"first_sync_correction", test_first_sync_correction},
+                 {"reset_preserves_pending", test_reset_preserves_pending},
                  {"storage_delivery_ack_window", test_storage_delivery_ack_window},
                  {"storage_backed_offline", test_storage_backed_offline},
                  {"radio_demand", test_radio_demand},

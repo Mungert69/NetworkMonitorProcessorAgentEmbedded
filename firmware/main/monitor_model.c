@@ -366,10 +366,12 @@ done:
     free(ids);
     return ok;
 }
-bool nm_model_init(nm_model *m, yyjson_mut_val *request, const char *app, const char *when)
+static bool init_model(nm_model *m, yyjson_mut_val *request, const char *app, const char *when,
+                       bool preserve_pending)
 {
     TRY(yyjson_mut_is_obj(request));
-    if (yyjson_mut_is_true(GET(request, "TotalReset"))) {
+    bool total_reset = yyjson_mut_is_true(GET(request, "TotalReset"));
+    if (total_reset) {
         nm_model fresh;
         TRY(nm_model_open(&fresh, NULL, NULL, NULL, m->hosts.limit, m->pings.limit));
         nm_model_close(m);
@@ -390,9 +392,14 @@ bool nm_model_init(nm_model *m, yyjson_mut_val *request, const char *app, const 
             MSET(info, RoundTripTimeMinimum, timeout(m));
             TRY(MSTR(info, DateStarted, when));
         }
-        while (m->pings.count)
-            nm_records_remove(&m->pings, m->pings.count - 1);
-        m->sequence = 1;
+        /* Embedded queued readings remain valid across a routine dataset
+         * rollover. Keep them and their monotonic IDs until acknowledged;
+         * TotalReset is the explicit destructive path. */
+        if (!preserve_pending || total_reset) {
+            while (m->pings.count)
+                nm_records_remove(&m->pings, m->pings.count - 1);
+            m->sequence = 1;
+        }
         m->changed = true;
     }
     yyjson_mut_val *params = GET(request, "PingParams");
@@ -412,6 +419,15 @@ bool nm_model_init(nm_model *m, yyjson_mut_val *request, const char *app, const 
         TRY(nm_model_updates(m, hosts, app, when));
     }
     return true;
+}
+bool nm_model_init(nm_model *m, yyjson_mut_val *request, const char *app, const char *when)
+{
+    return init_model(m, request, app, when, false);
+}
+bool nm_model_init_preserve_pending(nm_model *m, yyjson_mut_val *request, const char *app,
+                                    const char *when)
+{
+    return init_model(m, request, app, when, true);
 }
 bool nm_model_ack(nm_model *m, yyjson_mut_val *response)
 {

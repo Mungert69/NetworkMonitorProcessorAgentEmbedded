@@ -486,7 +486,11 @@ new tasks, weaker trust policy or messaging changes are introduced.
   a different Unicode/GUID matching policy.
 - `uint` sequence rollover is retained. If a wrapped ID is still pending, pause
   rather than silently overwriting/dropping a sample as a failed .NET `TryAdd`
-  could do. Total reset resets the live sequence as well as stored state.
+  could do. A routine dataset `Reset` preserves pending readings and keeps the
+  sequence monotonic while any remain pending; it restarts at 1 only when the
+  queue is empty. `TotalReset` resets the live sequence and discards stored state.
+  Data assigns its own database IDs, but its `removePingInfos` acknowledgements
+  identify readings by the device ID, so pending IDs must remain unique.
 - Retain removed-host aggregates while their pending pings or reconciliation
   records need sending; prune after they drain. .NET can orphan these events and
   suppress publication when no hosts remain. Ownership changes can still make
