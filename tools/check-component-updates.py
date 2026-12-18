@@ -39,6 +39,60 @@ def wolfssl_version_tuple(tag: str) -> tuple[int, ...]:
     return tuple(map(int, match.groups()))
 
 
+def tag_from_ls_remote(output: str, commit: str) -> str:
+    """Find the tag pointing at commit in `git ls-remote --tags` output."""
+    direct = {}
+    peeled = {}
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 2 or not fields[1].startswith("refs/tags/"):
+            continue
+        sha, ref = fields
+        name = ref[len("refs/tags/"):]
+        if name.endswith("^{}"):
+            peeled[name[:-3]] = sha
+        else:
+            direct[name] = sha
+    matches = sorted(
+        {name for name, sha in direct.items() if sha == commit}
+        | {name for name, sha in peeled.items() if sha == commit}
+    )
+    if not matches:
+        raise ValueError(f"no tag points to pinned commit {commit}")
+    return matches[0]
+
+
+def pinned_tag(repository: Path) -> str:
+    """Return the tag at the submodule commit, even in a tagless shallow clone."""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(repository), "describe", "--exact-match", "--tags"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except subprocess.CalledProcessError:
+        pass
+    toplevel = subprocess.check_output(
+        ["git", "-C", str(repository), "rev-parse", "--show-toplevel"],
+        text=True,
+    ).strip()
+    if Path(toplevel).resolve() != repository.resolve():
+        raise ValueError(f"submodule {repository} is not initialized")
+    commit = subprocess.check_output(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        text=True,
+    ).strip()
+    remote = subprocess.check_output(
+        ["git", "-C", str(repository), "config", "--get", "remote.origin.url"],
+        text=True,
+    ).strip()
+    output = subprocess.check_output(
+        ["git", "ls-remote", "--tags", remote],
+        text=True,
+    )
+    return tag_from_ls_remote(output, commit)
+
+
 def main() -> int:
     manifest = MANIFEST.read_text(encoding="utf-8")
     updates = []
@@ -55,10 +109,7 @@ def main() -> int:
         print(f"espressif/{name}: pinned={pinned} latest={latest}")
         if version_tuple(latest) > version_tuple(pinned):
             updates.append(f"- espressif/{name}: {pinned} → {latest}")
-    pinned_yyjson = subprocess.check_output(
-        ["git", "-C", str(ROOT / "third_party/yyjson"), "describe", "--exact-match", "--tags"],
-        text=True,
-    ).strip()
+    pinned_yyjson = pinned_tag(ROOT / "third_party/yyjson")
     version_tuple(pinned_yyjson)
     with urlopen("https://api.github.com/repos/ibireme/yyjson/releases/latest", timeout=15) as response:
         latest_yyjson = json.load(response)["tag_name"]
@@ -66,10 +117,7 @@ def main() -> int:
     if version_tuple(latest_yyjson) > version_tuple(pinned_yyjson):
         updates.append(f"- yyjson: {pinned_yyjson} → {latest_yyjson}")
 
-    pinned_wolfssl = subprocess.check_output(
-        ["git", "-C", str(ROOT / "third_party/wolfssl"), "describe", "--exact-match", "--tags"],
-        text=True,
-    ).strip()
+    pinned_wolfssl = pinned_tag(ROOT / "third_party/wolfssl")
     pinned_wolfssl_version = wolfssl_version_tuple(pinned_wolfssl)
     wolfssl_url = f"https://api.github.com/repos/{WOLFSSL_REPOSITORY}/releases/latest"
     with urlopen(wolfssl_url, timeout=15) as response:

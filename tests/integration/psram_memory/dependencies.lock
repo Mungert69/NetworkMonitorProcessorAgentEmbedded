@@ -6,7 +6,7 @@ dependencies:
       type: local
     version: 1.2.1
   espressif/mqtt:
-    component_hash: fb18bc3b65aa8c94693a9811ffc322cca8a65d92d5ec84983d3e385080e3969c
+    component_hash: ffe3c2866ca7c7db72b93ce6103026036ad21f6fa6efe03ae68d054f2cc4e18d
     dependencies:
     - name: idf
       require: private
@@ -14,7 +14,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.1.0
+    version: 1.2.0
   idf:
     source:
       type: idf
@@ -23,6 +23,6 @@ direct_dependencies:
 - espressif/brotli
 - espressif/mqtt
 - idf
-manifest_hash: 0495ae18bd155225efd51da1e3bc9f9315989e7046a1ee1b6e547e8a75ab13e2
+manifest_hash: b67edec980fddcae7f65fbb2c634d8d6bd8f31186b276705fdd5619e9c76ff32
 target: esp32s3
 version: 3.0.0

@@ -38,6 +38,18 @@ class ComponentUpdateTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 MODULE.wolfssl_version_tuple(value)
 
+    def test_finds_pinned_tag_from_remote_refs(self):
+        output = (
+            "1111111111111111111111111111111111111111\trefs/tags/0.12.0\n"
+            "2222222222222222222222222222222222222222\trefs/tags/0.13.0\n"
+            "3333333333333333333333333333333333333333\trefs/tags/0.13.0^{}\n"
+            "4444444444444444444444444444444444444444\trefs/heads/main\n"
+        )
+        self.assertEqual(MODULE.tag_from_ls_remote(output, "3" * 40), "0.13.0")
+        self.assertEqual(MODULE.tag_from_ls_remote(output, "1" * 40), "0.12.0")
+        with self.assertRaises(ValueError):
+            MODULE.tag_from_ls_remote(output, "5" * 40)
+
 
 if __name__ == "__main__":
     unittest.main()
