@@ -167,8 +167,13 @@ void nm_esp_processor_run(const nm_esp_config *config)
                 ESP_LOGW(TAG, "MQTT start failed; will retry");
         }
         command incoming;
-        if (xQueueReceive(agent->queue, &incoming, time_paused ? 0 : pdMS_TO_TICKS(1000)) ==
-            pdTRUE) {
+        if (atomic_load(&agent->updating)) {
+            /* Keep commands queued while OTA owns the device. In particular,
+             * processorInit must not mutate RAM or publish readiness mid-update;
+             * after a failed update the queued command is dispatched normally. */
+            vTaskDelay(pdMS_TO_TICKS(100));
+        } else if (xQueueReceive(agent->queue, &incoming, time_paused ? 0 : pdMS_TO_TICKS(1000)) ==
+                   pdTRUE) {
             nm_processor_dispatch(agent, &incoming);
             free(incoming.body);
             TickType_t current = xTaskGetTickCount();
@@ -194,7 +199,7 @@ void nm_esp_processor_run(const nm_esp_config *config)
             else
                 nm_ble_scanner_stop();
         }
-        if (agent->delivery_ready) {
+        if (agent->delivery_ready && !atomic_load(&agent->updating)) {
             unsigned session = atomic_load(&agent->delivery_session);
             if (session != delivery_session) {
                 const char *oldest_date = nm_esp_state_oldest_date_started(agent->state);

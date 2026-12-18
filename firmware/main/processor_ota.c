@@ -38,13 +38,13 @@ static void ota_task(void *argument)
     processor *agent = job->agent;
     nm_processor_publish_ready(agent, false);
     const char *failure = install(job);
-    if (failure) {
+    if (failure)
         nm_processor_report_ota_failure(agent, job->request_id, job->version, failure);
-        nm_processor_publish_ready(agent, true);
-    }
     nm_network_ota_end();
-    agent->updating = false;
+    atomic_store(&agent->updating, false);
     nm_esp_maintenance_end();
+    if (failure)
+        nm_processor_publish_ready(agent, true);
     free(job);
     vTaskDelete(NULL);
 }

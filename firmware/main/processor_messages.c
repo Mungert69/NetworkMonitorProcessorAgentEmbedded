@@ -6,6 +6,8 @@
 static bool publish_ready(processor *agent, bool ready, bool request_host_config,
                           const char *oldest_date_started)
 {
+    if (ready && atomic_load(&agent->updating))
+        return false;
     yyjson_mut_doc *doc = nm_json_new();
     yyjson_mut_val *data = yyjson_mut_obj(doc);
     if (!data) {

@@ -192,6 +192,7 @@ int main(void)
 {
     nm_esp_config config = {.app_id = "test-app", .auth_key = "test-key", .routing_id = "owned-route"};
     processor agent = {.config = &config, .connected = true, .poll_seconds = 60};
+    atomic_init(&agent.updating, false);
     const char *object = "{\"data\":{\"AuthKey\":\"test-key\",\"MonitorIPs\":[]}}";
     const char *protected_ops[] = {"processorInit", "processorQueueDic", "processorFirmwareUpdate",
                                    "processorFirmwareHealthAck", "processorCommand", "cancelCommand",
@@ -261,6 +262,11 @@ int main(void)
         assert(calls == before + 1);
     }
     assert(requests == 0);
+    atomic_store(&agent.updating, true);
+    unsigned ready_before_update = ready;
+    assert(!nm_processor_publish_ready(&agent, true) && ready == ready_before_update);
+    assert(nm_processor_publish_ready(&agent, false) && ready == ready_before_update + 1);
+    atomic_store(&agent.updating, false);
     test_subscription_ready(&config);
     nm_processor_report_ota_failure(&agent, "11111111-1111-4111-8111-111111111111", "0.6.0",
                                     "Fresh time synchronization failed");
