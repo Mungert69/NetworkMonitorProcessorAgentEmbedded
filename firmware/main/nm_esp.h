@@ -32,7 +32,7 @@ typedef struct {
     unsigned max_outstanding_endpoint_operations;
     unsigned poll_seconds;
     unsigned parasite_wifi_max_cycles; /* Zero selects the normal retry policy. */
-    unsigned wifi_max_tx_power_dbm; /* Zero leaves the driver default. */
+    unsigned wifi_max_tx_power_dbm;    /* Zero leaves the driver default. */
     bool is_quantum_capable;
     bool auth_device;
     bool wifi_setup;
@@ -143,6 +143,10 @@ const char *nm_esp_state_oldest_date_started(const nm_esp_state *state);
 /* Processor task only. Reports enabled, supported monitor types. */
 void nm_esp_state_radio_demand(const nm_esp_state *state, bool *ble, bool *wifi);
 bool nm_esp_state_init(nm_esp_state *state, const nm_esp_config *config, yyjson_mut_val *data);
+/* Processor-task init with the active MQTT client so detected alert resets can
+ * publish processor/out/reset-alerts after the transaction commits. */
+bool nm_esp_state_init_mqtt(nm_esp_state *state, const nm_esp_config *config,
+                            esp_mqtt_client_handle_t client, yyjson_mut_val *data);
 /* Borrows the host array for this call. Applies the complete message in RAM. */
 bool nm_esp_state_updates(nm_esp_state *state, const nm_esp_config *config, yyjson_mut_val *updates,
                           bool replace_all);

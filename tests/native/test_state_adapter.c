@@ -1403,6 +1403,70 @@ static void test_ble_cycle_buffer(void)
 
 /* Actual sequential/concurrent state publication: durations scale once,
  * sensor values bypass timing scale, failure retains 65535 and counters. */
+static void test_init_alert_reconciliation(void)
+{
+    reset();
+    const char *monitors =
+        "{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"a.test\",\"EndPointType\":\"http\",\"Enabled\":"
+        "true},"
+        "{\"ID\":8,\"Address\":\"b.test\",\"EndPointType\":\"http\",\"Enabled\":true}]}";
+    nm_esp_state *s = initialized(monitors);
+    yyjson_mut_doc *ids = parse("[7,8]");
+    CHECK(nm_esp_state_alert(s, &config, &broker, "processorAlertFlag", ROOT(ids)));
+    CHECK(nm_esp_state_alert(s, &config, &broker, "processorAlertSent", ROOT(ids)));
+    yyjson_mut_doc_free(ids);
+    clear_messages();
+
+    yyjson_mut_doc *init =
+        parse("{\"MonitorIPs\":[{\"ID\":7,\"Address\":\"a.test\",\"EndPointType\":\"http\","
+              "\"Enabled\":true},"
+              "{\"ID\":8,\"Address\":\"b.test\",\"EndPointType\":\"http\",\"Enabled\":true}],"
+              "\"Reset\":true,\"MonitorAlertStates\":[{\"MonitorIPID\":7,\"AlertFlag\":false},"
+              "{\"MonitorIPID\":8,\"AlertFlag\":true},{\"MonitorIPID\":99,\"AlertFlag\":false}]}");
+    CHECK(nm_esp_state_init_mqtt(s, &config, &broker, ROOT(init)));
+    CHECK(nm_esp_state_save(s));
+    yyjson_mut_val *seven = GET(GET(info_by_id(7), "MonitorStatus"), "AlertFlag");
+    yyjson_mut_val *eight = GET(GET(info_by_id(8), "MonitorStatus"), "AlertFlag");
+    CHECK(seven && yyjson_mut_is_false(seven));
+    CHECK(eight && yyjson_mut_is_true(eight));
+    CHECK(yyjson_mut_is_false(GET(GET(info_by_id(7), "MonitorStatus"), "AlertSent")));
+    CHECK(yyjson_mut_is_true(GET(GET(info_by_id(8), "MonitorStatus"), "AlertSent")));
+    CHECK(topic_count("processor/out/reset-alerts", true) == 1);
+    for (size_t i = 0; i < message_count; ++i) {
+        if (strcmp(messages[i].topic, "processor/out/reset-alerts"))
+            continue;
+        yyjson_mut_doc *event = parse(messages[i].body);
+        yyjson_mut_val *data = GET(ROOT(event), "data");
+        CHECK(yyjson_mut_equals_str(GET(data, "AppID"), config.app_id));
+        CHECK(yyjson_mut_equals_str(GET(data, "AuthKey"), config.auth_key));
+        yyjson_mut_val *alerts = GET(data, "AlertFlagObjs");
+        CHECK(SIZE(alerts) == 1 && number(AT(alerts, 0), "ID") == 7);
+        CHECK(yyjson_mut_equals_str(GET(AT(alerts, 0), "AppID"), config.app_id));
+        yyjson_mut_doc_free(event);
+    }
+    clear_messages();
+    CHECK(nm_esp_state_init_mqtt(s, &config, &broker, ROOT(init)));
+    CHECK(message_count == 0);
+
+    yyjson_mut_doc *bad = parse("{\"MonitorAlertStates\":[{\"MonitorIPID\":8,\"AlertFlag\":false},"
+                                "{\"MonitorIPID\":8,\"AlertFlag\":false}]}");
+    CHECK(!nm_esp_state_init_mqtt(s, &config, &broker, ROOT(bad)));
+    yyjson_mut_doc_free(bad);
+    CHECK(yyjson_mut_is_true(GET(GET(info_by_id(8), "MonitorStatus"), "AlertFlag")));
+    CHECK(message_count == 0);
+
+    yyjson_mut_doc *activate =
+        parse("{\"MonitorAlertStates\":[{\"MonitorIPID\":7,\"AlertFlag\":true}]}");
+    CHECK(nm_esp_state_init_mqtt(s, &config, &broker, ROOT(activate)));
+    yyjson_mut_doc_free(activate);
+    CHECK(nm_esp_state_save(s));
+    CHECK(yyjson_mut_is_true(GET(GET(info_by_id(7), "MonitorStatus"), "AlertFlag")));
+    CHECK(yyjson_mut_is_false(GET(GET(info_by_id(7), "MonitorStatus"), "AlertSent")));
+    CHECK(message_count == 0);
+    yyjson_mut_doc_free(init);
+    nm_esp_state_free(s);
+}
+
 static void test_measurement_limits(void)
 {
     for (unsigned concurrent = 0; concurrent < 2; ++concurrent) {
@@ -1946,6 +2010,7 @@ int main(int argc, char **argv)
                  {"fast_backlog_delivery", test_fast_backlog_delivery},
                  {"parasite_ack_paced_delivery", test_parasite_ack_paced_delivery},
                  {"ble_cycle_buffer", test_ble_cycle_buffer},
+                 {"init_alert_reconciliation", test_init_alert_reconciliation},
                  {"measurement_limits", test_measurement_limits},
                  {"measurement_samples", test_measurement_samples},
                  {"base64", test_base64},

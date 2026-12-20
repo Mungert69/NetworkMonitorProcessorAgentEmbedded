@@ -164,6 +164,15 @@ bash tests/dotnet/generate.sh --check
   and the first check-in share one request if they coincide. A successfully
   published request is sent once per check-in. Data replies through the existing
   signed host-update route.
+- Data may include optional `MonitorAlertStates` on a signed `processorInit`
+  (`MonitorIPID` and current `AlertFlag`, never `AlertSent`). A processor applies
+  the same reset as a live `processorResetAlerts` when a local active
+  `AlertFlag` is false in the snapshot, emits `processor/out/reset-alerts` for
+  only those detected IDs, and restores a local false flag to true when the
+  backend snapshot is active. Matching flags and absent IDs are no-ops; malformed
+  snapshots reject init atomically. Routine reset still preserves pending pings.
+  The optional field is part of the signed JSON and old receivers ignore it
+  while verifying the received bytes.
 - Retain pending pings until exact `removePingInfos` IDs arrive. MQTT PUBACK does
   not mutate the pending array. An application acknowledgement that an entire
   removed dataset was deleted also retires its residual events, but only if its
