@@ -20,10 +20,37 @@ static const char *TAG = "nm_processor";
 bool nm_command_benchmark_setup(nm_esp_state *state, const nm_esp_config *config);
 void nm_command_benchmark_cycle(void);
 #endif
+/* The processor task owns the MQTT lifecycle. A failed stop must not keep the
+ * local started flag set: ESP-MQTT 1.2 returns ESP_FAIL when it is already
+ * stopped, and leaving the flag set would suppress every later start. */
+static void stop_mqtt(processor *agent)
+{
+    if (!agent->mqtt_started)
+        return;
+    esp_err_t error = esp_mqtt_client_stop(agent->client);
+    if (error != ESP_OK)
+        ESP_LOGW(TAG, "MQTT stop returned %s; treating client as stopped", esp_err_to_name(error));
+    else
+        ESP_LOGI(TAG, "MQTT client stopped before radio teardown");
+    agent->mqtt_started = false;
+    atomic_store(&agent->delivery_ready, false);
+    atomic_store(&agent->connected, false);
+    nm_status_led_mqtt(false);
+}
+
+static void service_radio_stop(processor *agent)
+{
+    if (atomic_load(&agent->updating) || !nm_network_radio_stop_requested())
+        return;
+    stop_mqtt(agent);
+    nm_network_radio_stop_acknowledge();
+}
+
 /* Called at safe probe/publication checkpoints; dispatch never starts another cycle. */
 static bool yield_commands(void *context)
 {
     processor *agent = context;
+    service_radio_stop(agent);
     TickType_t now = xTaskGetTickCount();
     if ((TickType_t)(now - agent->last_resource_tick) >= pdMS_TO_TICKS(10000)) {
         ESP_LOGD(TAG,
@@ -138,7 +165,6 @@ void nm_esp_processor_run(const nm_esp_config *config)
     nm_status_led_stage(NM_LED_RUNNING);
     TickType_t next_poll = xTaskGetTickCount() + pdMS_TO_TICKS(agent->poll_seconds * 1000);
     TickType_t next_health = xTaskGetTickCount() + pdMS_TO_TICKS(10000);
-    bool mqtt_started = false;
     unsigned delivery_session = 0;
     TickType_t next_delivery = xTaskGetTickCount();
     bool parasite_active = false;
@@ -150,19 +176,12 @@ void nm_esp_processor_run(const nm_esp_config *config)
         bool time_paused = nm_esp_state_time_paused(agent->state);
         if (time_paused)
             vTaskDelay(pdMS_TO_TICKS(10));
-        if (mqtt_started && parasite_active && !nm_network_has_ip()) {
-            if (esp_mqtt_client_stop(agent->client) == ESP_OK) {
-                mqtt_started = false;
-                agent->delivery_ready = false;
-                agent->connected = false;
-                nm_status_led_mqtt(false);
-            } else {
-                ESP_LOGW(TAG, "MQTT stop failed; will retry");
-            }
-        }
-        if (!mqtt_started && nm_network_ready()) {
+        service_radio_stop(agent);
+        if (agent->mqtt_started && parasite_active && !nm_network_has_ip())
+            stop_mqtt(agent);
+        if (!agent->mqtt_started && !nm_network_radio_stop_requested() && nm_network_ready()) {
             if (esp_mqtt_client_start(agent->client) == ESP_OK)
-                mqtt_started = true;
+                agent->mqtt_started = true;
             else
                 ESP_LOGW(TAG, "MQTT start failed; will retry");
         }

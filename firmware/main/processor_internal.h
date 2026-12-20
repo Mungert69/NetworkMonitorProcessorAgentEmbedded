@@ -32,6 +32,7 @@ typedef struct {
     atomic_uint mqtt_allocation_failures;
     unsigned subscriptions;
     bool startup_ready_seen; /* Processor task owns readiness request markers. */
+    bool mqtt_started;       /* Processor task owns MQTT lifecycle (yield is same task). */
     unsigned last_refresh_check_in;
     unsigned poll_seconds;
     TickType_t last_resource_tick;

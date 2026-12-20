@@ -602,7 +602,12 @@ then once per hour. It tries Wi-Fi once per check-in and gives MQTT up to
 two minutes from the start of the check-in to receive new assignments and
 send backlog. A backlog that is making progress can extend the check-in
 beyond two minutes. The extension ends when the backlog clears, the connection
-drops, or delivery stalls. The node retains
+drops, or delivery stalls. Before the radio is switched off, the network task
+asks the processor task to stop MQTT while the link is still available and
+waits for its acknowledgement, with a bounded fallback if the processor is
+busy. A stop error clears the local started state when the client is already
+stopped, and the next check-in can start MQTT again. A failed Wi-Fi stop is
+retried rather than leaving the radio state wedged. The node retains
 unacknowledged readings and checks in even with an empty backlog. Remote
 assignments can take until the next check-in, and commands sent while the
 node is offline may need to be retried. Enabling a network monitor returns the

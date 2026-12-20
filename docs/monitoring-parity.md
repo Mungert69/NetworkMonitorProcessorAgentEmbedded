@@ -226,6 +226,10 @@ bash tests/dotnet/generate.sh --check
   skipped after strategy evaluation. BLE probes and scheduler history continue
   across the cycle-counted Wi-Fi backoff or between hourly check-ins. Nodes
   without an enabled network monitor use hourly Wi-Fi check-ins in parasite mode.
+  Radio teardown is coordinated: the processor stops MQTT while the link is
+  still up, acknowledges the network task, and only then is Wi-Fi stopped.
+  Failed stops are retried and an already-stopped MQTT client does not block
+  the following check-in from starting it again.
 - Endpoint probes may run concurrently through a bounded injected executor
   (`nm_probe_pool.*`). The processor task remains the single writer of the
   model: it evaluates scheduling, dispatches probe jobs, and commits each

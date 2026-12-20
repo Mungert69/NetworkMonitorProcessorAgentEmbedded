@@ -29,6 +29,8 @@ static atomic_uint sync_generation;
 static atomic_uint cycle_count, parasite_limit, disconnects;
 static atomic_bool awaiting_monitor_policy, hourly_requested;
 static atomic_uint active_check_in, backlog_check_in;
+static atomic_bool radio_stop_request, radio_stop_ack;
+static int64_t radio_stop_deadline;
 static unsigned check_in_sequence; /* Network-task owned. Zero is reserved for idle. */
 static bool hourly_running, hourly_window;
 static int64_t hourly_due, hourly_deadline;
@@ -86,6 +88,14 @@ unsigned nm_network_active_check_in(void)
 void nm_network_backlog_check_in(unsigned check_in)
 {
     atomic_store(&backlog_check_in, check_in);
+}
+bool nm_network_radio_stop_requested(void)
+{
+    return atomic_load(&radio_stop_request);
+}
+void nm_network_radio_stop_acknowledge(void)
+{
+    atomic_store(&radio_stop_ack, true);
 }
 bool nm_network_ready(void)
 {
@@ -164,16 +174,51 @@ static bool stop_wifi_radio(void)
     return true;
 }
 
-static void parasite_wait(unsigned limit)
+static void cancel_radio_stop(void)
+{
+    atomic_store(&radio_stop_request, false);
+    atomic_store(&radio_stop_ack, false);
+    radio_stop_deadline = 0;
+}
+
+/* Let the processor task stop MQTT while Wi-Fi is still up before tearing the
+ * transport down. A bounded fallback keeps an unresponsive processor from
+ * wedging the radio. Returns true once the radio is actually off. */
+static bool stop_wifi_radio_coordinated(int64_t now)
 {
     unsigned link = atomic_load(&wifi_link);
-    do {
-        if (link & (NM_WIFI_HAS_IP | NM_WIFI_OTA_HOLD))
-            return; /* An IP reply arrived while the task was checking the attempt. */
-    } while (!atomic_compare_exchange_weak(&wifi_link, &link, 0));
+    if (link & NM_WIFI_OTA_HOLD) {
+        cancel_radio_stop();
+        return false;
+    }
+    if (!wifi_running && !(link & NM_WIFI_HAS_IP)) {
+        cancel_radio_stop();
+        return true;
+    }
+    if (!atomic_load(&radio_stop_request)) {
+        atomic_store(&radio_stop_ack, false);
+        atomic_store(&radio_stop_request, true);
+        radio_stop_deadline = now + INT64_C(5000000);
+        return false;
+    }
+    if (!atomic_load(&radio_stop_ack) && now < radio_stop_deadline)
+        return false;
+    if (!stop_wifi_radio())
+        return false; /* Keep request/ack for an immediate retry on the next step. */
+    cancel_radio_stop();
+    return true;
+}
+
+static void parasite_wait(unsigned limit, int64_t now)
+{
+    unsigned link = atomic_load(&wifi_link);
+    if (link & (NM_WIFI_HAS_IP | NM_WIFI_OTA_HOLD)) {
+        cancel_radio_stop(); /* An IP reply or OTA hold superseded the stop. */
+        return;
+    }
     if (link & NM_WIFI_ACQUIRED_IP)
         cycle_delay = 0;
-    if (!stop_wifi_radio())
+    if (!stop_wifi_radio_coordinated(now))
         return;
     cycle_delay = cycle_delay ? cycle_delay * 2 : 1;
     if (cycle_delay > limit)
@@ -223,8 +268,11 @@ static void hourly_step(int64_t now)
 {
     if (!hourly_window) {
         if (now < hourly_due) {
-            if (!wifi_running || stop_wifi_radio())
-                nm_status_led_hourly_wait(true);
+            if (!wifi_running && !nm_network_has_ip())
+                cancel_radio_stop();
+            else if (!stop_wifi_radio_coordinated(now))
+                return;
+            nm_status_led_hourly_wait(true);
             return;
         }
         nm_status_led_hourly_wait(false);
@@ -253,7 +301,7 @@ static void hourly_step(int64_t now)
         hourly_due = now + INT64_C(3600000000);
     hourly_window = false;
     atomic_store(&active_check_in, 0);
-    if (stop_wifi_radio())
+    if (stop_wifi_radio_coordinated(now))
         nm_status_led_hourly_wait(true);
     ESP_LOGI(TAG, "Hourly Wi-Fi check-in ended");
 }
@@ -271,7 +319,7 @@ static void parasite_step(int64_t now, unsigned limit)
     if (wifi_attempting && now < wifi_deadline && attempt_disconnects == atomic_load(&disconnects))
         return;
     if (wifi_attempting || wifi_was_online) {
-        parasite_wait(limit);
+        parasite_wait(limit, now);
         return;
     }
     if (atomic_load(&cycle_count) - retry_cycle < cycle_delay)
@@ -279,7 +327,7 @@ static void parasite_step(int64_t now, unsigned limit)
     if (!connect_wifi_radio(now)) {
         wifi_attempting = true;
         wifi_deadline = now;
-        parasite_wait(limit);
+        parasite_wait(limit, now);
     }
 }
 static void service_wifi(int64_t now)
@@ -287,6 +335,16 @@ static void service_wifi(int64_t now)
     unsigned limit = atomic_load(&parasite_limit);
     bool hourly = limit && atomic_load(&hourly_requested);
     if (hourly != hourly_running) {
+        if (atomic_load(&radio_stop_request)) {
+            if (!atomic_load(&radio_stop_ack)) {
+                /* A mode change before the processor quiesced MQTT keeps the
+                 * active link. The processor restarts MQTT if it saw the
+                 * request in the same loop. */
+                cancel_radio_stop();
+            } else if (!stop_wifi_radio_coordinated(now)) {
+                return; /* Finish the acknowledged teardown before changing mode. */
+            }
+        }
         hourly_running = hourly;
         hourly_window = false;
         atomic_store(&active_check_in, 0);

@@ -32,9 +32,11 @@ static void nm_status_led_clock(bool synced)
 static int64_t now_us, saved_clock;
 static time_t wall;
 static unsigned connects, ntp_inits, ntp_stops, tasks, wifi_starts, wifi_stops;
+static unsigned wifi_stop_failures;
 static unsigned power_sets;
 static int8_t power_units;
 static bool init_fail, task_fail, ntp_fail, connect_fail, auto_step, auto_reply;
+static bool wifi_stop_fail;
 static bool ota_pending;
 static void (*sync_callback)(struct timeval *);
 time_t test_time(time_t *out)
@@ -137,6 +139,10 @@ int esp_wifi_set_max_tx_power(int8_t power)
 }
 int esp_wifi_stop(void)
 {
+    if (wifi_stop_fail) {
+        ++wifi_stop_failures;
+        return ESP_FAIL;
+    }
     ++wifi_stops;
     return ESP_OK;
 }
@@ -171,13 +177,16 @@ static void reset(void)
     hourly_running = hourly_window = false;
     atomic_store(&active_check_in, 0);
     nm_network_backlog_check_in(0);
+    atomic_store(&radio_stop_request, false);
+    atomic_store(&radio_stop_ack, false);
+    radio_stop_deadline = 0;
     check_in_sequence = 0;
     hourly_due = hourly_deadline = 0;
     atomic_store(&disconnects, 0);
     retry_cycle = cycle_delay = attempt_disconnects = 0;
     wifi_deadline = 0;
     wifi_attempting = wifi_running = wifi_was_online = false;
-    wifi_starts = wifi_stops = 0;
+    wifi_starts = wifi_stops = wifi_stop_failures = 0;
     power_sets = 0;
     power_units = 0;
     ota_pending = false;
@@ -193,11 +202,17 @@ static void reset(void)
     connects = ntp_inits = ntp_stops = tasks = 0;
     now_us = saved_clock = wall = 0;
     init_fail = task_fail = ntp_fail = connect_fail = auto_step = auto_reply = false;
+    wifi_stop_fail = false;
 }
+/* Simulate a prompt processor ack arriving in the same network tick. */
 static void step(unsigned seconds)
 {
     now_us = (int64_t)seconds * 1000000;
     network_step(now_us);
+    if (atomic_load(&radio_stop_request)) {
+        nm_network_radio_stop_acknowledge();
+        network_step(now_us);
+    }
 }
 static void parasite_retries(nm_esp_config c)
 {
@@ -385,10 +400,144 @@ static void backlog_holds_only_its_check_in(nm_esp_config c)
     assert(!nm_network_has_ip());
 }
 
+static void radio_stop_handshake(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 4;
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    assert(nm_network_has_ip());
+    now_us = INT64_C(120) * 1000000;
+    network_step(now_us);
+    assert(!hourly_window && !nm_network_active_check_in());
+    assert(nm_network_radio_stop_requested() && nm_network_has_ip());
+    assert(wifi_stops == 0); /* MQTT still has the link to stop cleanly. */
+    nm_network_radio_stop_acknowledge();
+    now_us += INT64_C(1000000);
+    network_step(now_us);
+    assert(wifi_stops == 1 && !nm_network_has_ip());
+    assert(!nm_network_radio_stop_requested());
+
+    /* An unresponsive processor cannot wedge the radio forever. */
+    reset();
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    now_us = INT64_C(120) * 1000000;
+    network_step(now_us);
+    assert(nm_network_radio_stop_requested() && nm_network_has_ip());
+    now_us += INT64_C(4000000);
+    network_step(now_us);
+    assert(wifi_stops == 0 && nm_network_has_ip());
+    now_us += INT64_C(1000000);
+    network_step(now_us);
+    assert(wifi_stops == 1 && !nm_network_has_ip());
+    assert(!nm_network_radio_stop_requested());
+}
+
+static void normal_mode_keeps_radio(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 0;
+    assert(nm_esp_wifi_connect(&c));
+    assert(wifi_starts == 1 && wifi_stops == 0);
+    step(0);
+    assert(connects == 1 && !nm_network_radio_stop_requested());
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    assert(nm_network_has_ip());
+    /* Hourly scheduling is ignored without a parasite policy. */
+    nm_network_hourly(true);
+    step(7200);
+    assert(nm_network_has_ip() && !nm_network_radio_stop_requested());
+    assert(wifi_starts == 1 && wifi_stops == 0);
+    /* An ordinary loss keeps the driver and MQTT lifecycle in normal mode. */
+    wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+    assert(!nm_network_has_ip());
+    step(7201);
+    assert(connects == 2);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    assert(nm_network_has_ip() && !nm_network_radio_stop_requested());
+    /* OTA holds normal-mode retries without starting a teardown handshake. */
+    assert(nm_network_ota_begin());
+    step(10801);
+    assert(nm_network_has_ip() && wifi_stops == 0);
+    assert(!nm_network_radio_stop_requested());
+    nm_network_ota_end();
+    step(10802);
+    assert(nm_network_has_ip() && wifi_stops == 0);
+    nm_network_hourly(false);
+}
+
+static void radio_stop_mode_change(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 4;
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    now_us = INT64_C(120) * 1000000;
+    network_step(now_us);
+    assert(nm_network_radio_stop_requested() && nm_network_has_ip());
+    /* Switching to a network-monitor policy before the ack cancels teardown. */
+    nm_network_hourly(false);
+    network_step(now_us);
+    assert(!nm_network_radio_stop_requested() && nm_network_has_ip());
+    assert(wifi_stops == 0);
+
+    reset();
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    now_us = INT64_C(120) * 1000000;
+    network_step(now_us);
+    nm_network_radio_stop_acknowledge();
+    nm_network_hourly(false);
+    network_step(now_us);
+    /* Once the processor acknowledged, finish stopping before mode service. */
+    assert(wifi_stops == 1 && !nm_network_has_ip());
+    assert(!nm_network_radio_stop_requested());
+}
+
+static void radio_stop_failure_retries(nm_esp_config c)
+{
+    reset();
+    c.parasite_wifi_max_cycles = 4;
+    assert(nm_esp_wifi_connect(&c));
+    nm_network_hourly(true);
+    nm_network_monitoring_started(c.parasite_wifi_max_cycles);
+    step(0);
+    wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+    now_us = INT64_C(120) * 1000000;
+    network_step(now_us);
+    assert(nm_network_radio_stop_requested());
+    nm_network_radio_stop_acknowledge();
+    wifi_stop_fail = true;
+    network_step(now_us);
+    assert(wifi_stop_failures == 1 && wifi_stops == 0);
+    assert(nm_network_radio_stop_requested());
+    wifi_stop_fail = false;
+    now_us += INT64_C(1000000);
+    network_step(now_us);
+    assert(wifi_stops == 1 && !nm_network_radio_stop_requested());
+}
+
 int main(void)
 {
     nm_esp_config c = {.wifi_ssid = "test", .wifi_password = "password"};
     reset();
+    normal_mode_keeps_radio(c);
+    radio_stop_handshake(c);
+    radio_stop_mode_change(c);
+    radio_stop_failure_retries(c);
     ota_holds_check_in(c);
     backlog_holds_only_its_check_in(c);
     reset();

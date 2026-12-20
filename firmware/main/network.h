@@ -21,6 +21,11 @@ unsigned nm_network_active_check_in(void);
 /* Allow the current hourly window to continue past its ordinary deadline.
  * Processor task supplies the current check-in number, or zero to release it. */
 void nm_network_backlog_check_in(unsigned check_in);
+/* Radio teardown handshake: the network task asks the processor task to stop
+ * MQTT while the link is still up. The processor acknowledges; the network
+ * task then stops the radio. Requests and acknowledgements are atomic. */
+bool nm_network_radio_stop_requested(void);
+void nm_network_radio_stop_acknowledge(void);
 bool nm_network_time_synced(void);
 /* Provisional monotonic recording timeline until the processor commits the
  * one-time correction. Offset is published once and remains stable this boot. */
