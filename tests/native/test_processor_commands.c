@@ -143,6 +143,14 @@ bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *c, yyjson_mut_val *
     assert(c);
     return called("init", data);
 }
+bool nm_esp_state_init_mqtt(nm_esp_state *s, const nm_esp_config *c,
+                            esp_mqtt_client_handle_t client, yyjson_mut_val *data)
+{
+    (void)s;
+    (void)client;
+    assert(c);
+    return called("init", data);
+}
 static bool last_replace_all;
 bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *c, yyjson_mut_val *data,
                           bool replace_all)
@@ -190,13 +198,15 @@ static void send(processor *agent, const char *route, const char *op, const char
 }
 int main(void)
 {
-    nm_esp_config config = {.app_id = "test-app", .auth_key = "test-key", .routing_id = "owned-route"};
+    nm_esp_config config = {
+        .app_id = "test-app", .auth_key = "test-key", .routing_id = "owned-route"};
     processor agent = {.config = &config, .connected = true, .poll_seconds = 60};
     atomic_init(&agent.updating, false);
     const char *object = "{\"data\":{\"AuthKey\":\"test-key\",\"MonitorIPs\":[]}}";
-    const char *protected_ops[] = {"processorInit", "processorQueueDic", "processorFirmwareUpdate",
-                                   "processorFirmwareHealthAck", "processorCommand", "cancelCommand",
-                                   "getCmdProcessorHelp", "getCmdProcessorList"};
+    const char *protected_ops[] = {"processorInit",           "processorQueueDic",
+                                   "processorFirmwareUpdate", "processorFirmwareHealthAck",
+                                   "processorCommand",        "cancelCommand",
+                                   "getCmdProcessorHelp",     "getCmdProcessorList"};
     for (size_t i = 0; i < sizeof(protected_ops) / sizeof(protected_ops[0]); ++i) {
         unsigned before = calls, checks = verified;
         send(&agent, "other-route", protected_ops[i], object);

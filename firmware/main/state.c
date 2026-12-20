@@ -273,26 +273,86 @@ void nm_esp_state_radio_demand(const nm_esp_state *s, bool *ble, bool *wifi)
             *wifi = true;
     }
 }
-bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *request)
+static bool publish_reset_alerts(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                                 yyjson_mut_val *ids);
+static bool collect_init_alert_states(const nm_model *model, const nm_esp_config *config,
+                                      yyjson_mut_val *request, yyjson_mut_doc *doc,
+                                      yyjson_mut_val *activate, yyjson_mut_val *reset)
+{
+    if (!request || !yyjson_mut_is_obj(request))
+        return true;
+    yyjson_mut_val *states = GET(request, "MonitorAlertStates");
+    if (!states || yyjson_mut_is_null(states))
+        return true;
+    if (!yyjson_mut_is_arr(states) || yyjson_mut_arr_size(states) > model->hosts.limit)
+        return false;
+    size_t i, n;
+    yyjson_mut_val *state;
+    yyjson_mut_arr_foreach(states, i, n, state)
+    {
+        if (!yyjson_mut_is_obj(state))
+            return false;
+        int32_t id;
+        if (!nm_monitor_i32(GET(state, "MonitorIPID"), &id))
+            return false;
+        yyjson_mut_val *flag = GET(state, "AlertFlag");
+        if (!flag || !yyjson_mut_is_bool(flag))
+            return false;
+        for (size_t j = 0; j < i; ++j) {
+            int32_t previous;
+            if (nm_monitor_i32(GET(yyjson_mut_arr_get(states, j), "MonitorIPID"), &previous) &&
+                previous == id)
+                return false;
+        }
+        const nm_monitor_record *info = nm_model_info(model, id);
+        if (!info || !info->AppID || !config->app_id || strcmp(info->AppID, config->app_id))
+            continue;
+        bool incoming = yyjson_mut_is_true(flag);
+        bool local = info->MonitorStatus && info->MonitorStatus->AlertFlag;
+        if (incoming && !local) {
+            yyjson_mut_val *value = yyjson_mut_int(doc, id);
+            if (!value || !yyjson_mut_arr_append(activate, value))
+                return false;
+        } else if (!incoming && local) {
+            yyjson_mut_val *value = yyjson_mut_int(doc, id);
+            if (!value || !yyjson_mut_arr_append(reset, value))
+                return false;
+        }
+    }
+    return true;
+}
+bool nm_esp_state_init_mqtt(nm_esp_state *s, const nm_esp_config *config,
+                            esp_mqtt_client_handle_t client, yyjson_mut_val *request)
 {
     nm_model next = {0};
     char when[32];
     timestamp(when);
     if (!s || !nm_model_clone(&next, &s->core))
         return false;
+    yyjson_mut_doc *alert_doc = nm_json_new();
+    yyjson_mut_val *activate = alert_doc ? yyjson_mut_arr(alert_doc) : NULL;
+    yyjson_mut_val *reset = alert_doc ? yyjson_mut_arr(alert_doc) : NULL;
     bool object = yyjson_mut_is_obj(request);
-    bool reset = object && yyjson_mut_is_true(GET(request, "Reset"));
+    bool reset_model = object && yyjson_mut_is_true(GET(request, "Reset"));
     bool total_reset = object && yyjson_mut_is_true(GET(request, "TotalReset"));
-    bool preserve_pending = reset && !total_reset && nm_esp_state_pending_ping_count(s) != 0;
+    bool preserve_pending = reset_model && !total_reset && nm_esp_state_pending_ping_count(s) != 0;
     if (preserve_pending && s->backlog)
         next.retain_infos = true;
-    bool ok = preserve_pending
-                  ? nm_model_init_preserve_pending(&next, request, config->app_id, when)
-                  : nm_model_init(&next, request, config->app_id, when);
+    bool ok =
+        alert_doc && activate && reset &&
+        (preserve_pending ? nm_model_init_preserve_pending(&next, request, config->app_id, when)
+                          : nm_model_init(&next, request, config->app_id, when));
+    if (ok)
+        ok = collect_init_alert_states(&next, config, request, alert_doc, activate, reset);
+    if (ok && yyjson_mut_arr_size(activate) != 0)
+        ok = nm_model_alert(&next, "processorAlertFlag", activate, config->app_id);
+    if (ok && yyjson_mut_arr_size(reset) != 0)
+        ok = nm_model_alert(&next, "processorResetAlerts", reset, config->app_id);
     if (ok && !next.schedule->initialized)
         ok = nm_schedule_configure(next.schedule, config->root);
+    bool had_resets = reset && yyjson_mut_arr_size(reset) != 0;
     ok = apply(s, &next, ok);
-    if (ok && s->backlog && (total_reset || (reset && !preserve_pending))) {
+    if (ok && s->backlog && (total_reset || (reset_model && !preserve_pending))) {
         nm_ping_backlog_reset(s->backlog);
         nm_esp_state_delivery_restart(s);
         s->core.retain_infos = false;
@@ -301,7 +361,14 @@ bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_
     }
     if (ok)
         ++s->generation;
+    if (ok && client && had_resets && !publish_reset_alerts(config, client, reset))
+        ESP_LOGE(TAG, "processorInit applied but failed to publish reset-alerts notification");
+    yyjson_mut_doc_free(alert_doc);
     return ok;
+}
+bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *request)
+{
+    return nm_esp_state_init_mqtt(s, config, NULL, request);
 }
 bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *updates,
                           bool replace_all)
@@ -382,27 +449,11 @@ static bool clone_field(yyjson_mut_doc *doc, yyjson_mut_val *dest, yyjson_mut_va
     yyjson_mut_val *v = GET(source, key);
     return !v || add(doc, dest, key, yyjson_mut_val_mut_copy(doc, v));
 }
-bool nm_esp_state_alert(nm_esp_state *s, const nm_esp_config *config,
-                        esp_mqtt_client_handle_t client, const char *operation, yyjson_mut_val *ids)
+static bool publish_reset_alerts(const nm_esp_config *config, esp_mqtt_client_handle_t client,
+                                 yyjson_mut_val *ids)
 {
-    nm_model next = {0};
-    if (!s || !nm_model_clone(&next, &s->core))
+    if (!config || !ids || !yyjson_mut_is_arr(ids))
         return false;
-    size_t index, count;
-    yyjson_mut_val *requested;
-    yyjson_mut_arr_foreach(ids, index, count, requested)
-    {
-        int32_t id;
-        if (nm_monitor_i32(requested, &id) && !nm_model_info(&next, id))
-            ESP_LOGW(TAG,
-                     "%s: monitor ID %ld is absent; continuing with other IDs (not a JSON "
-                     "conversion error)",
-                     operation, (long)id);
-    }
-    if (!apply(s, &next, nm_model_alert(&next, operation, ids, config->app_id)))
-        return false;
-    if (strcmp(operation, "processorResetAlerts"))
-        return true;
     yyjson_mut_doc *doc = nm_json_new();
     if (!doc)
         return false;
@@ -424,6 +475,29 @@ bool nm_esp_state_alert(nm_esp_state *s, const nm_esp_config *config,
                                     NM_MESSAGE_JSON, "AlertServiceAlertObj");
     yyjson_mut_doc_free(doc);
     return ok;
+}
+bool nm_esp_state_alert(nm_esp_state *s, const nm_esp_config *config,
+                        esp_mqtt_client_handle_t client, const char *operation, yyjson_mut_val *ids)
+{
+    nm_model next = {0};
+    if (!s || !nm_model_clone(&next, &s->core))
+        return false;
+    size_t index, count;
+    yyjson_mut_val *requested;
+    yyjson_mut_arr_foreach(ids, index, count, requested)
+    {
+        int32_t id;
+        if (nm_monitor_i32(requested, &id) && !nm_model_info(&next, id))
+            ESP_LOGW(TAG,
+                     "%s: monitor ID %ld is absent; continuing with other IDs (not a JSON "
+                     "conversion error)",
+                     operation, (long)id);
+    }
+    if (!apply(s, &next, nm_model_alert(&next, operation, ids, config->app_id)))
+        return false;
+    if (strcmp(operation, "processorResetAlerts"))
+        return true;
+    return publish_reset_alerts(config, client, ids);
 }
 /* Every bounded batch includes its parent info, including disabled hosts. All
  * fields are retained, and broker PUBACK never removes an application sample. */
