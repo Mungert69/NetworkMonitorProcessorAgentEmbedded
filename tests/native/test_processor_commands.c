@@ -160,6 +160,17 @@ bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *c, yyjson_mut_va
     last_replace_all = replace_all;
     return called("updates", data);
 }
+bool nm_esp_state_updates_mqtt(nm_esp_state *s, const nm_esp_config *c,
+                               esp_mqtt_client_handle_t client, yyjson_mut_val *data,
+                               bool replace_all, yyjson_mut_val *alert_states)
+{
+    (void)s;
+    (void)client;
+    (void)alert_states;
+    assert(c && yyjson_mut_is_arr(data));
+    last_replace_all = replace_all;
+    return called("updates", data);
+}
 bool nm_esp_state_alert(nm_esp_state *s, const nm_esp_config *c, esp_mqtt_client_handle_t client,
                         const char *op, yyjson_mut_val *data)
 {

@@ -1463,6 +1463,27 @@ static void test_init_alert_reconciliation(void)
     CHECK(yyjson_mut_is_true(GET(GET(info_by_id(7), "MonitorStatus"), "AlertFlag")));
     CHECK(yyjson_mut_is_false(GET(GET(info_by_id(7), "MonitorStatus"), "AlertSent")));
     CHECK(message_count == 0);
+
+    yyjson_mut_doc *queue =
+        parse("{\"ReplaceAllHosts\":true,\"MonitorIPs\":[{\"ID\":7,\"Address\":\"a.test\","
+              "\"EndPointType\":\"http\",\"Enabled\":true},{\"ID\":8,\"Address\":\"b.test\","
+              "\"EndPointType\":\"http\",\"Enabled\":true}],\"MonitorAlertStates\":["
+              "{\"MonitorIPID\":7,\"AlertFlag\":false},{\"MonitorIPID\":8,\"AlertFlag\":true}]}");
+    CHECK(nm_esp_state_updates_mqtt(s, &config, &broker, GET(ROOT(queue), "MonitorIPs"), true,
+                                    GET(ROOT(queue), "MonitorAlertStates")));
+    yyjson_mut_doc_free(queue);
+    CHECK(nm_esp_state_save(s));
+    CHECK(yyjson_mut_is_false(GET(GET(info_by_id(7), "MonitorStatus"), "AlertFlag")));
+    CHECK(yyjson_mut_is_true(GET(GET(info_by_id(8), "MonitorStatus"), "AlertFlag")));
+    CHECK(topic_count("processor/out/reset-alerts", true) == 1);
+    for (size_t i = 0; i < message_count; ++i) {
+        if (strcmp(messages[i].topic, "processor/out/reset-alerts"))
+            continue;
+        yyjson_mut_doc *event = parse(messages[i].body);
+        yyjson_mut_val *alerts = GET(GET(ROOT(event), "data"), "AlertFlagObjs");
+        CHECK(SIZE(alerts) == 1 && number(AT(alerts, 0), "ID") == 7);
+        yyjson_mut_doc_free(event);
+    }
     yyjson_mut_doc_free(init);
     nm_esp_state_free(s);
 }

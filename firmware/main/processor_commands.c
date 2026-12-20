@@ -77,9 +77,9 @@ void nm_processor_dispatch(processor *agent, const command *message)
                !strcmp(operation, "processorQueueDic")) {
         yyjson_mut_val *replace = yyjson_mut_obj_get(data, "ReplaceAllHosts");
         if (!replace || yyjson_mut_is_bool(replace))
-            accepted = nm_esp_state_updates(agent->state, agent->config,
-                                            yyjson_mut_obj_get(data, "MonitorIPs"),
-                                            yyjson_mut_is_true(replace));
+            accepted = nm_esp_state_updates_mqtt(
+                agent->state, agent->config, agent->client, yyjson_mut_obj_get(data, "MonitorIPs"),
+                yyjson_mut_is_true(replace), yyjson_mut_obj_get(data, "MonitorAlertStates"));
     } else if (yyjson_mut_is_arr(data) && (!strcmp(operation, "processorAlertFlag") ||
                                            !strcmp(operation, "processorAlertSent") ||
                                            !strcmp(operation, "processorResetAlerts"))) {

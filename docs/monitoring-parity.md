@@ -164,8 +164,9 @@ bash tests/dotnet/generate.sh --check
   and the first check-in share one request if they coincide. A successfully
   published request is sent once per check-in. Data replies through the existing
   signed host-update route.
-- Data may include optional `MonitorAlertStates` on a signed `processorInit`
-  (`MonitorIPID` and current `AlertFlag`, never `AlertSent`). A processor applies
+- Data may include optional `MonitorAlertStates` on a signed `processorInit` or
+  `processorQueueDic` reply (`MonitorIPID` and current `AlertFlag`, never
+  `AlertSent`). A processor applies
   the same reset as a live `processorResetAlerts` when a local active
   `AlertFlag` is false in the snapshot, emits `processor/out/reset-alerts` for
   only those detected IDs, and restores a local false flag to true when the

@@ -275,13 +275,10 @@ void nm_esp_state_radio_demand(const nm_esp_state *s, bool *ble, bool *wifi)
 }
 static bool publish_reset_alerts(const nm_esp_config *config, esp_mqtt_client_handle_t client,
                                  yyjson_mut_val *ids);
-static bool collect_init_alert_states(const nm_model *model, const nm_esp_config *config,
-                                      yyjson_mut_val *request, yyjson_mut_doc *doc,
-                                      yyjson_mut_val *activate, yyjson_mut_val *reset)
+static bool collect_alert_states(const nm_model *model, const nm_esp_config *config,
+                                 yyjson_mut_val *states, yyjson_mut_doc *doc,
+                                 yyjson_mut_val *activate, yyjson_mut_val *reset)
 {
-    if (!request || !yyjson_mut_is_obj(request))
-        return true;
-    yyjson_mut_val *states = GET(request, "MonitorAlertStates");
     if (!states || yyjson_mut_is_null(states))
         return true;
     if (!yyjson_mut_is_arr(states) || yyjson_mut_arr_size(states) > model->hosts.limit)
@@ -343,7 +340,8 @@ bool nm_esp_state_init_mqtt(nm_esp_state *s, const nm_esp_config *config,
         (preserve_pending ? nm_model_init_preserve_pending(&next, request, config->app_id, when)
                           : nm_model_init(&next, request, config->app_id, when));
     if (ok)
-        ok = collect_init_alert_states(&next, config, request, alert_doc, activate, reset);
+        ok = collect_alert_states(&next, config, object ? GET(request, "MonitorAlertStates") : NULL,
+                                  alert_doc, activate, reset);
     if (ok && yyjson_mut_arr_size(activate) != 0)
         ok = nm_model_alert(&next, "processorAlertFlag", activate, config->app_id);
     if (ok && yyjson_mut_arr_size(reset) != 0)
@@ -370,20 +368,40 @@ bool nm_esp_state_init(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_
 {
     return nm_esp_state_init_mqtt(s, config, NULL, request);
 }
-bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *updates,
-                          bool replace_all)
+bool nm_esp_state_updates_mqtt(nm_esp_state *s, const nm_esp_config *config,
+                               esp_mqtt_client_handle_t client, yyjson_mut_val *updates,
+                               bool replace_all, yyjson_mut_val *alert_states)
 {
     nm_model next = {0};
     char when[32];
     timestamp(when);
     if (!s || !nm_model_clone(&next, &s->core))
         return false;
-    bool valid = replace_all ? nm_model_replace_hosts(&next, updates, config->app_id, when)
-                             : nm_model_updates(&next, updates, config->app_id, when);
-    bool ok = apply(s, &next, valid);
+    yyjson_mut_doc *alert_doc = nm_json_new();
+    yyjson_mut_val *activate = alert_doc ? yyjson_mut_arr(alert_doc) : NULL;
+    yyjson_mut_val *reset = alert_doc ? yyjson_mut_arr(alert_doc) : NULL;
+    bool ok = alert_doc && activate && reset &&
+              (replace_all ? nm_model_replace_hosts(&next, updates, config->app_id, when)
+                           : nm_model_updates(&next, updates, config->app_id, when));
+    if (ok)
+        ok = collect_alert_states(&next, config, alert_states, alert_doc, activate, reset);
+    if (ok && yyjson_mut_arr_size(activate) != 0)
+        ok = nm_model_alert(&next, "processorAlertFlag", activate, config->app_id);
+    if (ok && yyjson_mut_arr_size(reset) != 0)
+        ok = nm_model_alert(&next, "processorResetAlerts", reset, config->app_id);
+    bool had_resets = reset && yyjson_mut_arr_size(reset) != 0;
+    ok = apply(s, &next, ok);
     if (ok)
         ++s->generation;
+    if (ok && client && had_resets && !publish_reset_alerts(config, client, reset))
+        ESP_LOGE(TAG, "processorQueueDic applied but failed to publish reset-alerts notification");
+    yyjson_mut_doc_free(alert_doc);
     return ok;
+}
+bool nm_esp_state_updates(nm_esp_state *s, const nm_esp_config *config, yyjson_mut_val *updates,
+                          bool replace_all)
+{
+    return nm_esp_state_updates_mqtt(s, config, NULL, updates, replace_all, NULL);
 }
 static bool batch_has_ping(const nm_monitor_batch_receipt *batch, uint64_t id)
 {

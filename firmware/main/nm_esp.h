@@ -150,6 +150,9 @@ bool nm_esp_state_init_mqtt(nm_esp_state *state, const nm_esp_config *config,
 /* Borrows the host array for this call. Applies the complete message in RAM. */
 bool nm_esp_state_updates(nm_esp_state *state, const nm_esp_config *config, yyjson_mut_val *updates,
                           bool replace_all);
+bool nm_esp_state_updates_mqtt(nm_esp_state *state, const nm_esp_config *config,
+                               esp_mqtt_client_handle_t client, yyjson_mut_val *updates,
+                               bool replace_all, yyjson_mut_val *alert_states);
 bool nm_esp_state_alert(nm_esp_state *state, const nm_esp_config *config,
                         esp_mqtt_client_handle_t client, const char *operation,
                         yyjson_mut_val *ids);
